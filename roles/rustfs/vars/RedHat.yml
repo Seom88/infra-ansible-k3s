@@ -1,0 +1,5 @@
+---
+# OS-specific package set for the RustFS Quadlet stack on the RedHat family.
+# Loaded by tasks/configure.yml through include_vars; not a user-facing knob.
+rustfs_packages:
+  - podman

@@ -1,0 +1,15 @@
+---
+# Internal implementation details for the Debian family (Debian 13 trixie).
+# Loaded by tasks/main.yml through include_vars; not a user-facing knob.
+#
+# Debian package names differ from EL: open-iscsi provides iscsid, nfs-common
+# is the NFSv4 client, and dmsetup is its own package. iscsi_tcp and dm_crypt
+# are shipped in linux-image, so no extra module package is needed.
+longhorn_packages:  # noqa: var-naming[no-role-prefix]
+  - open-iscsi
+  - nfs-common
+  - cryptsetup
+  - dmsetup
+  - xfsprogs
+
+longhorn_prereqs_package_facts_manager: apt

@@ -1,3 +1,6 @@
+- name: Preflight the control node and the managed nodes
+  ansible.builtin.import_playbook: plays/preflight.yml
+
 - name: Prepare nodes and storage prerequisites
   ansible.builtin.import_playbook: plays/base.yml
 
@@ -7,7 +10,7 @@
 - name: Prepare virtualization consoles
   ansible.builtin.import_playbook: plays/virtualization.yml
 
-- name: Prepare the NAS nodes with OpenZFS
+- name: Prepare the NAS nodes with RustFS
   ansible.builtin.import_playbook: plays/nas.yml
 
 - name: Schedule the nightly power-off

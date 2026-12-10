@@ -4,14 +4,15 @@ galaxy_info:
   namespace: infra_k3s
   author: infra-k3s
   description: >-
-    Completes the Cockpit web admin console on an AlmaLinux hypervisor that
-    already has it: asserts the cockpit package is installed (the AlmaLinux
-    "Server" installer option provides it), installs the cockpit-machines
-    plugin, optionally activates libvirt so the Machines page can create a VM,
-    and owns its firewall rule opening port 9090 (cockpit service in its
-    zone; the common firewall stays in base). On a node reached through
-    Tailscale it also publishes the console in the tailnet with
-    `tailscale serve`, which the package assertion above gates.
+    Installs and configures the Cockpit web admin console: the cockpit package
+    and its cockpit-machines plugin (on both the Red Hat family and Debian
+    13), optionally activates libvirt so the Machines page can create a VM,
+    and owns its firewall rule on both families, opening port 9090 explicitly
+    (the common firewall stays in base). On a
+    node reached through Tailscale it also publishes the console in the
+    tailnet with `tailscale serve`. Package names and required libvirt socket
+    units come from vars/<os_family>.yml; the Red Hat family and Debian are
+    implemented.
   license: MIT
   min_ansible_version: "2.19"
   platforms:
@@ -19,10 +20,16 @@ galaxy_info:
       versions:
         - "9"
         - "10"
+    - name: Debian
+      versions:
+        - "all"  # Debian 13 (trixie); galaxy schema predates 13
   galaxy_tags:
+    - linux
     - alma
     - almalinux
     - rhel
+    - debian
+    - trixie
     - cockpit
     - webui
     - k3s

@@ -1,0 +1,14 @@
+---
+# Red Hat family internals for k3s_prereqs. Keeping these here instead of
+# defaults keeps the public surface distro-neutral as more families are added.
+
+# socat has no consumer elsewhere in this repo (verified by grep before the
+# move): it only matters for k3s/Longhorn-ecosystem troubleshooting, so it
+# lives here instead of the generic base packages.
+k3s_prereqs_packages:
+  - socat
+
+# kernel-modules-extra is an EL-only package; other families supply their
+# modules differently.
+k3s_prereqs_kernel_modules_extra_package: kernel-modules-extra
+k3s_prereqs_kernel_modules_extra_required_major: 10

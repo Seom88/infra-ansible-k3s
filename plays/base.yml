@@ -1,4 +1,4 @@
-- name: Prepare the AlmaLinux node
+- name: Prepare the managed nodes
   hosts: managed_nodes
   become: true
   gather_facts: true

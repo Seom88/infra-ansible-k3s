@@ -1,0 +1,20 @@
+---
+# Internal implementation details for the RustFS Quadlet stack on Debian 13
+# (trixie). Loaded by tasks/configure.yml through include_vars; not a
+# user-facing knob.
+#
+# RustFS runs rootful, so the rootless helpers (uidmap, slirp4netns,
+# fuse-overlayfs, passt) are not needed. podman Depends on netavark/conmon/
+# crun, but netavark only Recommends aardvark-dns (pod-internal DNS) and
+# nftables (the firewall binary netavark shells out to). This host disables
+# Recommends globally, so both are listed explicitly; without them a Quadlet
+# pod has no working network backend. Quadlet is built into podman 5.x on
+# trixie.
+rustfs_packages:
+  - podman
+  - netavark
+  - aardvark-dns
+  - nftables
+  - crun
+  - conmon
+  - containers-common

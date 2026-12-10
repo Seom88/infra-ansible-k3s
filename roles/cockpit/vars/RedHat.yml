@@ -1,0 +1,44 @@
+---
+# OS-specific package set for the Cockpit console on the RedHat family.
+# Loaded by tasks/main.yml through include_vars; not a user-facing knob.
+# The EL `cockpit` package pulls in cockpit-ws and cockpit-bridge;
+# `cockpit-machines` pulls in the libvirt driver for the Machines page.
+cockpit_packages:
+  - cockpit
+  - cockpit-machines
+
+libvirt_packages:  # noqa: var-naming[no-role-prefix]
+  - libvirt
+  - qemu-kvm
+  - virt-install
+
+# Monolithic (libvirtd) and modular (virtqemud, ...) socket units. Units in a
+# package that is not installed are simply skipped by the probe.
+cockpit_libvirt_socket_units:
+  # Monolithic daemon (still shipped on EL9, absent on modular-only hosts)
+  - libvirtd.socket
+  - libvirtd-ro.socket
+  # Support services
+  - virtlogd.socket
+  - virtlockd.socket
+  - virtproxyd.socket
+  # Modular driver daemons
+  - virtqemud.socket
+  - virtstoraged.socket
+  - virtnetworkd.socket
+  - virtnodedevd.socket
+  - virtnwfilterd.socket
+  - virtinterfaced.socket
+  - virtsecretd.socket
+
+# Minimum set Cockpit (cockpit-machines) needs to render its Machines page:
+# domains, storage pools, networks and node devices. All drivers share
+# /run/libvirt/<name>-sock on both layouts.
+cockpit_libvirt_required_sockets:
+  - virtqemud
+  - virtstoraged
+  - virtnetworkd
+  - virtnodedevd
+
+cockpit_selinux_policy_packages:
+  - policycoreutils-python-utils

@@ -4,8 +4,9 @@
 usb_autosuspend_enabled: true
 
 # Vendor:product pairs of the USB bridges to make power-stable.
-usb_autosuspend_vendors:
-  - "0bda:9201"
+# The real pairs belong to the machine and live in inventory/host_vars; the
+# empty default leaves the role inert on a host without such bridges.
+usb_autosuspend_vendors: []
 
 # Individual device smoothing for the kernel's autosuspend behaviour.
 usb_autosuspend_power_control: "on"

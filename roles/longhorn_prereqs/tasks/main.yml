@@ -1,3 +1,7 @@
+- name: Load the distribution-specific variables
+  ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+  when: longhorn_prereqs_enabled | bool
+
 - name: Install the Longhorn host prerequisites
   when: longhorn_prereqs_enabled | bool
   block:
@@ -23,7 +27,7 @@
     # otherwise a module that only exists after installation is misreported as
     # missing for the running kernel (a false "reboot required").
     - name: Install the Longhorn host packages
-      ansible.builtin.dnf:
+      ansible.builtin.package:
         name: "{{ longhorn_packages }}"
         state: present
 
@@ -142,7 +146,7 @@
 
     - name: Read the installed version of each Longhorn package
       ansible.builtin.package_facts:
-        manager: rpm
+        manager: "{{ longhorn_prereqs_package_facts_manager }}"
 
     - name: Seed the installed package version report
       ansible.builtin.set_fact:
@@ -153,7 +157,8 @@
         longhorn_prereqs_packages_installed: >-
           {{ longhorn_prereqs_packages_installed ~ ' ' ~ item ~ '='
              ~ ((((ansible_facts['packages'][item] | first).version)
-                 ~ '-' ~ ((ansible_facts['packages'][item] | first).release))
+                  ~ '-' ~ ((ansible_facts['packages'][item] | first).release | default('')))
+                | regex_replace('-$', '')
                 if item in (ansible_facts['packages'] | default({}))
                 else 'NOT INSTALLED') }}
       loop: "{{ longhorn_packages }}"

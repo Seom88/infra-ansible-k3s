@@ -2,20 +2,77 @@
   when: base_role_enabled | bool
   block:
 
-    - name: Refuse to run on a distribution this repository was not written for
+    # The assert runs before include_vars on purpose: an unsupported family must
+    # fail with this message, not with a "vars file not found" error.
+    - name: Refuse to run on a platform this repository was not written for
       ansible.builtin.assert:
         that:
-          - ansible_facts['os_family'] == 'RedHat'
-          - ansible_facts['distribution'] == 'AlmaLinux'
-          - ansible_facts['distribution_major_version'] in base_supported_major_versions
+          - ansible_facts['os_family'] in base_supported_platforms
+          - ansible_facts['distribution_major_version'] in base_supported_platforms[ansible_facts['os_family']]
         fail_msg: >-
-          This repository targets AlmaLinux {{ base_supported_major_versions | join(' and ') }},
-          not {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}.
+          This repository supports
+          {% for family, versions in base_supported_platforms.items() -%}
+          {{ family }} {{ versions | join('/') }}{{ ', ' if not loop.last else '' }}{%- endfor -%}
+          ; {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}
+          (os_family={{ ansible_facts['os_family'] }}, major
+          {{ ansible_facts['distribution_major_version'] }}) is not one of them.
+
+    - name: Load the platform-specific settings for this distribution family
+      ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+
+    # Debian: install direct dependencies only. The file must exist before the
+    # first package transaction, so it is written ahead of base_packages and
+    # before k3s_prereqs/longhorn_prereqs run in a later play.
+    - name: Keep APT from installing Recommends and Suggests
+      ansible.builtin.template:
+        src: apt-norecommends.conf.j2
+        dest: "{{ base_apt_no_recommends_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when:
+        - base_apt_no_recommends | bool
+        - ansible_facts['os_family'] == 'Debian'
+
+    # The Debian netinstall image usually carries python3-apt, but a minimal
+    # image is allowed to omit it and the apt module cannot run without it.
+    # Bootstrap just that binding with raw, under the same no-recommends rule,
+    # before the first apt-backed package task.
+    - name: Check for Ansible's APT Python binding
+      ansible.builtin.stat:
+        path: /usr/lib/python3/dist-packages/apt/__init__.py
+      register: base_python3_apt_probe
+      when: ansible_facts['os_family'] == 'Debian'
+
+    - name: Bootstrap python3-apt on a minimal Debian image
+      ansible.builtin.raw: >-
+        apt-get update &&
+        DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends python3-apt
+      when:
+        - ansible_facts['os_family'] == 'Debian'
+        - not (base_python3_apt_probe.stat.exists | default(false))
+        - not ansible_check_mode
+      changed_when: true
+
+    # In check mode without python3-apt the bootstrap above is skipped, so the
+    # apt-backed tasks below would fail loading the module instead of reporting
+    # pending changes. Skip them until the binding exists.
+    - name: Refresh the APT package cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+      when:
+        - ansible_facts['os_family'] == 'Debian'
+        - base_python3_apt_probe.stat.exists | default(false) or not ansible_check_mode
 
     - name: Install the base packages
-      ansible.builtin.dnf:
+      ansible.builtin.package:
         name: "{{ base_packages }}"
         state: present
+      when: >-
+        ansible_facts['os_family'] != 'Debian'
+        or (base_python3_apt_probe.stat.exists | default(false))
+        or not ansible_check_mode
 
     - name: Keep the systemd journal across reboots
       when: base_journald_persistent | bool
@@ -215,9 +272,9 @@
         enabled: true
         state: started
 
-    - name: Record the AlmaLinux major version detected on this node
+    - name: Record the distribution major version detected on this node
       ansible.builtin.set_fact:
-        base_alma_major_version: "{{ ansible_facts['distribution_major_version'] }}"
+        base_major_version: "{{ ansible_facts['distribution_major_version'] }}"
 
     - name: Look for the cgroup v2 marker file
       ansible.builtin.stat:
@@ -237,6 +294,36 @@
     - name: Manage the kernel command line parameters this node needs
       when: base_kernel_params | length > 0
       block:
+
+        # Neither family's package list installs the bootloader tooling, so a
+        # GRUB-less minimal install (e.g. systemd-boot) would otherwise fail
+        # obscurely at the backup copy or the regeneration command below.
+        - name: Look for the GRUB defaults file
+          ansible.builtin.stat:
+            path: "{{ base_grub_defaults_file }}"
+          register: base_grub_defaults_probe
+
+        - name: Look for the GRUB regeneration tool on this node
+          ansible.builtin.command: "command -v {{ base_grub_mkconfig_command.split() | first }}"
+          register: base_grub_tool_probe
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        - name: Refuse to manage the kernel command line without GRUB tooling
+          ansible.builtin.assert:
+            that:
+              - base_grub_defaults_probe.stat.exists
+              - base_grub_tool_probe.rc == 0
+            fail_msg: >-
+              This role manages kernel parameters through
+              {{ base_grub_defaults_file }} and
+              `{{ base_grub_mkconfig_command.split() | first }}`, but
+              {% if not base_grub_defaults_probe.stat.exists -%}
+              {{ base_grub_defaults_file }} does not exist{%- elif base_grub_tool_probe.rc != 0 -%}
+              {{ base_grub_mkconfig_command.split() | first }} is not on PATH{%- endif -%}.
+              Install GRUB2 tooling for this distribution family or set
+              base_kernel_params: [] to stop managing the kernel command line.
 
         - name: Back up the GRUB defaults file before editing it
           ansible.builtin.copy:
@@ -328,20 +415,26 @@
         - name: Regenerate the GRUB configuration
           ansible.builtin.command:
             cmd: >-
-              grub2-mkconfig -o {{ base_grub_config_file }}{{
-              ' --update-bls-cmdline' if base_grub_bls_enabled else '' }}
+              {{ base_grub_mkconfig_command }}{{
+              (' ' ~ base_grub_mkconfig_bls_args)
+              if (base_grub_bls_enabled and base_grub_mkconfig_bls_args | length > 0)
+              else '' }}
           register: base_grub_regen
           changed_when: base_grub_cmdline_line is changed
 
         # /etc/kernel/cmdline is NOT the same content as GRUB_CMDLINE_LINUX: it also
-        # carries root= and ro, which grub2-mkconfig adds from elsewhere. Writing
+        # carries root= and ro, which the GRUB generator adds from elsewhere. Writing
         # the GRUB value over it would drop root= and leave an LVM node unable to
         # mount its root filesystem, so each file is compared against its own
         # current tokens and only the missing parameters are appended.
+        #
+        # Not every distribution family ships that file (base_kernel_cmdline_file
+        # is empty there), so these three tasks run only when one is configured.
         - name: Read the current kernel cmdline file
           ansible.builtin.slurp:
             src: "{{ base_kernel_cmdline_file }}"
           register: base_kernel_cmdline_raw
+          when: base_kernel_cmdline_file | length > 0
 
         - name: Record the kernel cmdline file tokens with every managed parameter set
           ansible.builtin.set_fact:
@@ -368,6 +461,7 @@
               {%-   endif -%}
               {%- endfor -%}
               {{ result | join(' ') | trim }}
+          when: base_kernel_cmdline_file | length > 0
 
         - name: Keep the kernel cmdline file in sync with the GRUB defaults file
           ansible.builtin.copy:
@@ -377,6 +471,7 @@
             group: root
             mode: "0600"
           register: base_kernel_cmdline_sync
+          when: base_kernel_cmdline_file | length > 0
 
         # Managed parameters are set, not merely appended, so the generated
         # configuration must carry the exact "name=value" token for each one.
@@ -419,13 +514,15 @@
             quiet: true
 
         - name: Install the kdump crash capture utilities
-          ansible.builtin.dnf:
+          ansible.builtin.package:
             name: "{{ base_kdump_packages }}"
             state: present
 
-        # The distribution default ("yes") lets kdumpctl reset-crashkernel
-        # rewrite crashkernel= on kernel updates, replacing base_kernel_params
-        # with the range syntax that cannot reserve low memory on this node.
+        # EL only: the distribution default ("yes") lets kdumpctl
+        # reset-crashkernel rewrite crashkernel= on kernel updates, replacing
+        # base_kernel_params with the range syntax that cannot reserve low
+        # memory on this node. Debian's kdump-tools has no such setting, so
+        # vars/Debian.yml omits the variable and this task is skipped there.
         - name: Keep the crashkernel reservation under Ansible control
           ansible.builtin.lineinfile:
             path: "{{ base_kdump_conf_file }}"
@@ -434,6 +531,19 @@
               auto_reset_crashkernel
               {{ 'yes' if base_kdump_auto_reset_crashkernel | bool else 'no' }}
             state: present
+          when: base_kdump_auto_reset_crashkernel is defined
+
+        # Debian only: kdump-tools ships USE_KDUMP=0 in
+        # /etc/default/kdump-tools and refuses to load a capture kernel
+        # while it stays 0. vars/Debian.yml sets base_kdump_use_kdump to 1;
+        # the variable is absent on EL, whose /etc/kdump.conf has no switch.
+        - name: Enable kdump-tools in its configuration file
+          ansible.builtin.lineinfile:
+            path: "{{ base_kdump_conf_file }}"
+            regexp: '^USE_KDUMP='
+            line: 'USE_KDUMP={{ base_kdump_use_kdump }}'
+            state: present
+          when: base_kdump_use_kdump is defined
 
         - name: Read the crash memory the running kernel reserved
           ansible.builtin.slurp:
@@ -476,9 +586,9 @@
             that:
               - (base_kdump_loaded_raw.content | b64decode | trim) == '1'
             fail_msg: >-
-              kdump.service started but the crash capture kernel is not loaded
-              ({{ base_kdump_loaded_file }} is not 1). Inspect 'kdumpctl status' and
-              'journalctl -u {{ base_kdump_service }}'.
+              {{ base_kdump_service }} started but the crash capture kernel is not loaded
+              ({{ base_kdump_loaded_file }} is not 1). Inspect '{{ base_kdump_status_command }}'
+              and 'journalctl -u {{ base_kdump_service }}'.
             quiet: true
           when:
             - base_kdump_crash_reserved | bool

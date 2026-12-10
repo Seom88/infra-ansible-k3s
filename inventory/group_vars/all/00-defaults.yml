@@ -1,0 +1,24 @@
+---
+# k3s pinned release shared by every cluster node.
+k3s_version: v1.36.5+k3s1
+
+# Networks
+k3s_pod_cidr: 10.42.0.0/16
+k3s_service_cidr: 10.43.0.0/16
+tailscale_cidr: 100.64.0.0/10
+
+# base/k3s_prereqs/cockpit own their firewall rules; keep upstream k3s-ansible from touching it
+manage_firewall: false
+
+# Supported platforms: OS family -> list of supported major versions.
+#
+# This map is the single source of truth for the distribution check. The
+# preflight and roles/base both read it instead of hardcoding AlmaLinux, so
+# adding a supported distribution or version is a data change here only.
+# Versions are strings on purpose: `distribution_major_version` is a string.
+base_supported_platforms:
+  RedHat:
+    - "9"
+    - "10"
+  Debian:
+    - "13"

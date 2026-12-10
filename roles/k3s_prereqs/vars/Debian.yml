@@ -1,0 +1,10 @@
+---
+# Internal implementation details for the Debian family (Debian 13 trixie).
+# Loaded by tasks/main.yml through include_vars; not a user-facing knob.
+#
+# Debian ships kernel modules inside linux-image-<version>; there is no
+# kernel-modules-extra split, so the EL-only pinned/fallback tasks are skipped
+# by omitting k3s_prereqs_kernel_modules_extra_required_major. firewalld is
+# installed by base before this role runs; python3-firewall comes with it.
+k3s_prereqs_packages:
+  - socat

@@ -1,0 +1,11 @@
+---
+# Red Hat family internals for longhorn_prereqs. Keeping these here instead of
+# defaults keeps the public surface distro-neutral as more families are added.
+longhorn_packages:  # noqa: var-naming[no-role-prefix]
+  - iscsi-initiator-utils
+  - nfs-utils
+  - cryptsetup
+  - device-mapper
+  - xfsprogs
+
+longhorn_prereqs_package_facts_manager: rpm

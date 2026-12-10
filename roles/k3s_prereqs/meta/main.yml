@@ -4,10 +4,11 @@ galaxy_info:
   namespace: infra_k3s
   author: infra-k3s
   description: >-
-    k3s host prerequisites for an AlmaLinux node: Helm CLI with the pinned
-    helm-diff plugin, kernel-modules-extra, socat, and the k3s firewall rules
-    (k3s/ingress ports plus pod/service CIDRs in trusted). Runs before
-    k3s_server on k3s_cluster hosts.
+    Multi-distro-ready k3s host prerequisites: Helm CLI with the pinned
+    helm-diff plugin, distro-specific extra packages (socat and
+    kernel-modules-extra on EL), and the k3s firewall rules (k3s/ingress ports
+    plus pod/service CIDRs in trusted). Runs before k3s_server on k3s_cluster
+    hosts.
   license: MIT
 
   min_ansible_version: "2.19"
@@ -16,10 +17,15 @@ galaxy_info:
       versions:
         - "9"
         - "10"
+    - name: Debian
+      versions:
+        - "all"  # Debian 13 (trixie); galaxy schema predates 13
   galaxy_tags:
     - alma
     - almalinux
     - rhel
+    - debian
+    - trixie
     - firewall
     - k3s
 

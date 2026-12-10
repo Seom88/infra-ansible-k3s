@@ -1,0 +1,43 @@
+---
+# OS-specific package set for the Cockpit console on Debian.
+# Loaded by tasks/main.yml through include_vars; not a user-facing knob.
+# Debian 13 (trixie) keeps monolithic libvirtd (no virtqemud et al.); all
+# drivers share /run/libvirt/libvirt-sock. AppArmor replaces SELinux, so the
+# fcontext fix in this role is EL-only and no policy packages are needed.
+# The cockpit metapackage Depends on cockpit-ws/-bridge/-system, but only
+# Recommends the Storage, Software Updates and Networking pages. This host
+# disables Recommends globally, so the two pages the EL install ships are
+# named explicitly. cockpit-networkmanager is deliberately NOT listed: it
+# Depends on NetworkManager and is incompatible with systemd-networkd /
+# ifupdown networking, so pulling it in would fight the host network stack.
+cockpit_packages:
+  - cockpit
+  - cockpit-machines
+  - cockpit-storaged        # Storage page (Recommends of cockpit)
+  - cockpit-packagekit      # Software Updates page (Recommends of cockpit)
+
+libvirt_packages:  # noqa: var-naming[no-role-prefix]
+  - libvirt-daemon-system    # monolithic libvirtd; Depends on the qemu/storage/network drivers
+  - libvirt-daemon-plugin-lockd  # virtlockd (only a Recommend of libvirt-daemon)
+  - libvirt-clients          # virsh
+  - libvirt-dbus             # D-Bus API that cockpit-machines talks to
+  - virt-install             # also pulled by cockpit-machines, pinned here
+  - qemu-system-x86          # Provides: qemu-kvm on amd64 (virtual package)
+  - qemu-utils               # qemu-img for virt-install/cockpit-machines (only a Recommend)
+
+cockpit_libvirt_socket_units:
+  - libvirtd.socket
+  - libvirtd-ro.socket
+  # Support services
+  - virtlogd.socket
+  - virtlockd.socket
+
+# cockpit-machines can drive monolithic libvirtd; the required-sockets probe
+# below renders /run/libvirt/{{ item }}-sock, so `libvirt` maps to
+# /run/libvirt/libvirt-sock.
+cockpit_libvirt_required_sockets:
+  - libvirt
+
+# Empty by design: the SELinux fcontext step is EL-only, and the install
+# task below is gated on the list not being empty.
+cockpit_selinux_policy_packages: []

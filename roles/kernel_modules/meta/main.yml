@@ -13,10 +13,15 @@ galaxy_info:
       versions:
         - "9"
         - "10"
+    - name: Debian
+      versions:
+        - "all"  # Debian 13 (trixie); galaxy schema predates 13
   galaxy_tags:
     - alma
     - almalinux
     - rhel
+    - debian
+    - trixie
     - kernel
     - modules
     - k3s

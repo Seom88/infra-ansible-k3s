@@ -1,17 +1,21 @@
 # Roles
 
 Per-role reference: what each role consumes, what it does, and which asserts fail loudly.
-Play order is defined in [`../site.yml`](../site.yml) — five `import_playbook`
-entries (`base`, `k3s`, `virtualization`, `nas`, `power`), one play per function in
-[`../plays/`](../plays/). Shared tunables live in
-[`../inventory/group_vars/all/main.yml`](../inventory/group_vars/all/main.yml).
+Play order is defined in [`../site.yml`](../site.yml) — six `import_playbook`
+entries (`preflight`, `base`, `k3s`, `virtualization`, `nas`, `power`), one play per
+function in [`../plays/`](../plays/). Shared tunables live in
+[`../inventory/group_vars/`](../inventory/group_vars/) and per-node data in
+[`../inventory/host_vars/`](../inventory/host_vars/); the layering rules are in
+[`inventory.md`](inventory.md).
 
 Order on the wire:
 
 ```
-base → k3s (k3s_prereqs → kernel_modules → longhorn_prereqs → k3s server
-       → k3s agents → cilium → argocd) → virtualization (cockpit)
-        → nas (zfs when enabled → rustfs)
+preflight → base → k3s (k3s_prereqs → kernel_modules → longhorn_prereqs
+            → k3s server → k3s agents → cilium → argocd)
+            → virtualization (cockpit → usb_autosuspend)
+            → nas (rustfs)
+            → power (scheduled_shutdown)
 ```
 
 Firewall model: **no single firewall role.** `base` owns only the common
@@ -23,20 +27,22 @@ docker-only node would get `base` + its own role and zero k3s packages.
 
 ## `base`
 
-**Purpose:** turn a clean AlmaLinux 9/10 host into a managed node — generic
-only, no k3s payload.
+**Purpose:** turn a clean Red Hat-family (EL9/EL10) or Debian 13 host into a
+managed node — generic only, no k3s payload.
 
 | | |
 | --- | --- |
 | **Runs on** | all managed nodes (`plays/base.yml`) |
-| **Asserts** | distribution in AlmaLinux family, major in `[9, 10]` |
-| **Installs** | `curl`, `tar`, `git`, `chrony` (time sync) |
+| **Asserts** | `ansible_facts['os_family']` is a key in `base_supported_platforms` and its major version is listed there (`RedHat` → `9`, `10`; `Debian` → `13`); `plays/preflight.yml` runs the same check before any role |
+| **OS data** | `vars/RedHat.yml` and `vars/Debian.yml` hold the per-family implementation: package names, kdump package/service/config, GRUB paths and the kdump status command; `defaults/main.yml` stays the public API |
+| **Installs** | EL: `curl`, `tar`, `git`; Debian: `curl`, `ca-certificates`, `tar`, `git`, `firewalld`, `python3-firewall`, `chrony`, `iptables`, `kmod`, `python3-apt` |
+| **APT policy** | on Debian, writes `/etc/apt/apt.conf.d/99norecommends` with `APT::Install-Recommends "false";` and `APT::Install-Suggests "false";` before the first package transaction, then refreshes the cache; `python3-apt` is bootstrapped explicitly when a minimal image omits it (and every optional package the stack needs is named in `vars/Debian.yml`) |
 | **Journal** | keeps `/var/log/journal` and `Storage=persistent` via `base_journald_persistent` / `base_journald_storage`; handler restarts `systemd-journald` only when the drop-in or directory changes |
 | **Verifies** | cgroup v2 marker `/sys/fs/cgroup/cgroup.controllers`; records SELinux status as a fact for later roles |
 | **Common firewall** | ensures the firewall daemon (`firewalld` service) is running; opens `41641/udp` (Tailscale) in `base_firewall_zone` (`public`); trusts `tailscale0` by interface; masquerade on; validates with `firewall-cmd --check-config` before reload |
-| **Kernel command line** | merges `base_kernel_params` into `GRUB_CMDLINE_LINUX` and `/etc/kernel/cmdline` as authoritative values (existing tokens for a managed name are replaced in place, unmanaged tokens are preserved), regenerates GRUB (with `--update-bls-cmdline` on BLS hosts) and checks each exact token reached `grub.cfg`; ships `crashkernel=512M,high` + `crashkernel=0,low` for the kdump reservation (Aleph has too little usable RAM below 4G for the automatic low reservation, which makes kernel 6.12 discard the high region too) and `usbcore.quirks=0bda:9201:k` |
-| **kdump** | installs `kdump-utils` (Alma 10) or `kexec-tools` (Alma 9), enables `kdump.service` and pins `auto_reset_crashkernel no` in `/etc/kdump.conf` so a kernel update cannot rewrite the `crashkernel=` value back to the failing range syntax; starts the service only when the running kernel already reserved crash memory and asserts `/sys/kernel/kexec_crash_loaded` is `1`; before the reboot it reports the pending activation instead of failing |
-| **Tailscale subnet router** | advertises `base_tailscale_advertise_routes` (`192.168.2.0/24`) with `tailscale set --advertise-routes`; reads the existing pref from `tailscale debug prefs` for an honest change signal; writes `net.ipv4.ip_forward=1` to `/etc/sysctl.d/99-tailscale.conf` (`kernel_modules` carries the same key in its own `99-k3s.conf`); asserts the daemon is `Running` first |
+| **Kernel command line** | merges `base_kernel_params` (empty by default in the role; this cluster's values live in `inventory/host_vars/k3s-01.yml`) into `GRUB_CMDLINE_LINUX` and `/etc/kernel/cmdline` as authoritative values (existing tokens for a managed name are replaced in place, unmanaged tokens are preserved), regenerates GRUB with `grub2-mkconfig -o /boot/grub2/grub.cfg` on EL (with `--update-bls-cmdline` on BLS hosts) or `update-grub` on Debian, and checks each exact token reached `grub.cfg`; this host ships `crashkernel=512M,high` + `crashkernel=0,low` for the kdump reservation (Aleph has too little usable RAM below 4G for the automatic low reservation, which makes kernel 6.12 discard the high region too) and `usbcore.quirks=0bda:9201:k` |
+| **kdump** | EL: installs `kdump-utils` (Alma 10) or `kexec-tools` (Alma 9), enables `kdump.service` and pins `auto_reset_crashkernel no` in `/etc/kdump.conf` so a kernel update cannot rewrite the `crashkernel=` value back to the failing range syntax. Debian: installs `kdump-tools` + `makedumpfile` (only a Recommend upstream, named explicitly under the no-recommends policy), flips `USE_KDUMP=1` in `/etc/default/kdump-tools` (the package ships it as `0`, which disables kdump entirely), enables `kdump-tools.service` and uses `kdump-config show` for the status probe; there is no `auto_reset_crashkernel` knob. Both families start the service only when the running kernel already reserved crash memory and assert `/sys/kernel/kexec_crash_loaded` is `1`; before the reboot they report the pending activation instead of failing |
+| **Tailscale subnet router** | advertises `base_tailscale_advertise_routes` (empty by default; `192.168.2.0/24` is set in `inventory/group_vars/all/20-tailscale.yml`) with `tailscale set --advertise-routes`; reads the existing pref from `tailscale debug prefs` for an honest change signal; writes `net.ipv4.ip_forward=1` to `/etc/sysctl.d/99-tailscale.conf` (`kernel_modules` carries the same key in its own `99-k3s.conf`); asserts the daemon is `Running` first |
 | **Switches** | `base_firewall_enabled` — other roles skip their own rules when it is false; `base_kdump_enabled` — installs and arms the crash capture kernel (requires a `crashkernel` entry in `base_kernel_params`) |
 
 Advertising a route only *publishes* it: it carries traffic after it is
@@ -56,12 +62,17 @@ payload that `base` no longer carries, plus the k3s firewall.
 | | |
 | --- | --- |
 | **Runs on** | `k3s_cluster` (first in `plays/k3s.yml`, before `kernel_modules` + Longhorn prereqs + `k3s_server`) |
-| **Installs** | `socat` (k3s/Longhorn-ecosystem troubleshooting only — grep shows no other consumer in this repo) |
+| **Installs** | `socat` on both families (`vars/RedHat.yml`, `vars/Debian.yml`; k3s/Longhorn-ecosystem troubleshooting only — grep shows no other consumer in this repo) |
 | **Helm** | official `get-helm-3` script → `/usr/local/bin` |
 | **helm-diff plugin** | pinned **3.15.15** — required for `kubernetes.core.helm` idempotency checks; `git` comes from `base` so the plugin clone cannot fail |
-| **kernel-modules-extra** | version-pinned on Alma 10 (`k3s_prereqs_kernel_modules_extra_required_major`), unversioned fallback elsewhere |
+| **kernel-modules-extra** | version-pinned on EL10 (`k3s_prereqs_kernel_modules_extra_required_major` in `vars/RedHat.yml`), unversioned fallback elsewhere |
 | **k3s firewall** | `6443/tcp`, `10250/tcp`, `8472/udp`, `4240/tcp`, `80/tcp`, `443/tcp` in `k3s_prereqs_firewall_zone` (defaults to `base_firewall_zone`); pod CIDR `10.42.0.0/16` + service CIDR `10.43.0.0/16` as trusted sources; `k3s_prereqs_extra_ports: []` extension point; validated with `firewall-cmd --check-config` |
 | **Gating** | skips its firewall block when `base_firewall_enabled` is false (base runs first and guarantees the daemon) |
+
+The EL package set and the `kernel-modules-extra` version rule live in
+`roles/k3s_prereqs/vars/RedHat.yml`; `roles/k3s_prereqs/vars/Debian.yml` ships only
+`socat` because Debian keeps the kernel modules in `linux-image` and has no
+`kernel-modules-extra` package. `defaults/main.yml` stays the distro-neutral API.
 
 **Why the pin matters:** unpinned `helm-diff` upgrades changed diff output semantics and
 made `helm` tasks flap between `changed`/`ok`. The pin is the idempotency contract.
@@ -85,17 +96,22 @@ No forced reboots: the playbook reports and stops short of pretending the node i
 
 ## `cockpit`
 
-**Purpose:** host management surface — asserted, not installed.
+**Purpose:** host management surface — installed by the role, on both distros.
 
 | | |
 | --- | --- |
 | **Runs on** | `hypervisors` (`plays/virtualization.yml`, after `base` in `site.yml`) |
-| **Asserts** | `cockpit` package **present** (role never installs it — your package policy, your call) |
-| **Probes** | `cockpit.socket` / `cockpit.service` via `systemctl` (`service_facts` cannot see socket units) |
-| **Firewall** | owns its rule: opens `9090` only after the probe succeeds (`service: cockpit` zone rule in `cockpit_firewall_zone`, defaulting to `base_firewall_zone`); skipped when `base_firewall_enabled` is false — base runs first and guarantees the daemon |
-| **libvirt** | when `cockpit_install_libvirt: true`: installs `cockpit-machines`, `libvirt`, `qemu-kvm`, `virt-install`; probes both monolithic (`libvirtd`) and modular (`virtqemud`, `virtstoraged`, `virtnetworkd`, `virtnodedevd`, …) socket units and **asserts the required modular sockets are listening** |
-| **Storage pool** | `default` pool at `/home/libvirt/images`, `autostart: true`; SELinux fcontext **`virt_image_t`** + `restorecon`; idempotent `virsh define/build/start/autostart` (raw `virsh`, not `community.libvirt`) |
-| **Tailscale Serve** | after the firewall rule, publishes the console with `tailscale serve --bg --yes https+insecure://localhost:9090`; the whole block sits behind the package assertion above, so it can only run where Cockpit really is |
+| **Platforms** | EL9/EL10 (the rest of the repo) and Debian 13 (trixie); SELinux fcontext fixes are EL-only on Debian (AppArmor) |
+| **Installs** | `cockpit` + `cockpit-machines` (the console and its Machines plugin) from `vars/<os_family>.yml`; on Debian also `cockpit-storaged` + `cockpit-packagekit`, which are only Recommends of the metapackage and would be skipped under the no-recommends policy (`cockpit-networkmanager` is deliberately omitted: it needs NetworkManager). It owns the socket too — `cockpit.socket` enabled and started |
+| **OS data** | `vars/RedHat.yml` (EL packages, libvirt, SELinux policy tools, socket units incl. modular `virt*d`) and `vars/Debian.yml` (Debian libvirt set, monolithic layout: `libvirtd*` + `virtlogd`/`virtlockd` socket probes with only `libvirt` required, no SELinux tools) |
+| **Probes** | `cockpit.socket` / `cockpit.service` via `systemctl` (`service_facts` cannot see socket units); asserts at least one is `active` after enabling the socket |
+| **Firewall** | owns its rule on both families: opens `9090/tcp` in `cockpit_firewall_zone` (defaulting to `base_firewall_zone`) after the listener is probed active; skipped when `base_firewall_enabled` is false. Uses an explicit port instead of the firewalld `cockpit` service because Debian does not guarantee that service definition |
+| **libvirt** | when `cockpit_install_libvirt: true`: installs the distro libvirt set from vars (`libvirt`, `qemu-kvm`, `virt-install` on EL; `libvirt-daemon-system`, `libvirt-daemon-plugin-lockd`, `libvirt-clients`, `libvirt-dbus`, `virt-install`, `qemu-system-x86`, `qemu-utils` on Debian); probes socket units and **asserts the required ones listen** (modular `virt*d` on EL, monolithic `libvirt` → `/run/libvirt/libvirt-sock` on Debian) |
+| **Storage pool** | `default` pool at `/home/libvirt/images`, `autostart: true`; SELinux fcontext **`virt_image_t`** + `restorecon` on the EL path; on Debian, AppArmor does not confine custom pool paths by default |
+| **Tailscale Serve** | after the firewall rule, publishes the console with `tailscale serve --bg --yes https+insecure://localhost:9090`; the whole block sits behind `cockpit_role_enabled`, so it can only run where Cockpit is managed |
+
+`roles/cockpit/vars/RedHat.yml` and `vars/Debian.yml` are loaded through `include_vars` before the
+first task; `defaults/main.yml` keeps the distro-neutral switches.
 
 Why `https+insecure://`: Cockpit serves HTTPS on 9090 with a **self-signed**
 certificate. `tailscale serve` terminates TLS with a tailnet-issued
@@ -146,11 +162,16 @@ Key values (justification in [`architecture.md`](architecture.md)):
 | | |
 | --- | --- |
 | **Runs on** | `k3s_cluster` (`plays/k3s.yml`, before `k3s_server`) |
-| **Asserts** | `data_engine == v1`; data path (`longhorn_prereqs_data_path`, default `/mnt/data`) is `ext4` or `xfs` via `findmnt` (enforce flag) |
-| **Packages** | `iscsi-initiator-utils`, `nfs-utils`, `cryptsetup`, `device-mapper`, `xfsprogs` |
+| **Asserts** | `data_engine == v1`; data path (`longhorn_prereqs_data_path`, role default `/var/lib/longhorn`; this cluster sets `/mnt/data` in `inventory/host_vars/k3s-01.yml`) is `ext4` or `xfs` via `findmnt` (enforce flag) |
+| **Packages** | EL (`vars/RedHat.yml`): `iscsi-initiator-utils`, `nfs-utils`, `cryptsetup`, `device-mapper`, `xfsprogs`; Debian (`vars/Debian.yml`): `open-iscsi`, `nfs-common`, `cryptsetup`, `dmsetup`, `xfsprogs` |
 | **Modules** | `iscsi_tcp`, `dm_crypt` — template `longhorn.conf.j2` → `/etc/modules-load.d/longhorn.conf` |
 | **Ordering** | packages installed **before** `modinfo` probing — avoids a false "reboot required" on a fresh node |
 | **Verification** | two-stage: `modinfo` vs `modules.builtin` (missing-for-kernel → reboot report) then `lsmod` (available but not loaded → assert distinct error and load); `iscsid` enabled; package versions reported |
+
+The role no longer owns a site data path: `/var/lib/longhorn` is the neutral default,
+and the dedicated SSD mount on this cluster comes from `host_vars`. Package details
+live in `vars/RedHat.yml` and `vars/Debian.yml`; Debian uses the `apt` package-facts
+manager and `open-iscsi`'s `iscsid` unit.
 
 ## `argocd`
 
@@ -172,8 +193,16 @@ Key values (justification in [`architecture.md`](architecture.md)):
 
 ## Conventions every role follows
 
-- **Defaults-driven:** tunables in `defaults/main.yml` + `inventory/group_vars/all/main.yml`,
-  never hard-coded in tasks.
+- **Defaults-driven:** tunables in `defaults/main.yml` + inventory (`group_vars/` for
+  site/cluster policy, `host_vars/` for per-node data), never hard-coded in tasks.
+- **OS layout:** `defaults/` is the public API; `roles/<role>/vars/<os_family>.yml` is
+  internal implementation loaded with `include_vars` (it wins over inventory). Both
+  `RedHat.yml` (EL9/10) and `Debian.yml` (Debian 13) ship for every role with
+  OS-specific logic: `base`, `k3s_prereqs`, `longhorn_prereqs`, `cockpit`, `rustfs`.
+- **No implicit Debian dependencies:** `base` disables APT recommends/suggests
+  (`/etc/apt/apt.conf.d/99norecommends`). If a role needs a component that Debian
+  only ships as a `Recommends` (Cockpit modules, QEMU/storage drivers, Podman's
+  network stack), name it explicitly in `vars/Debian.yml`.
 - **Firewall ownership:** `base` owns the common firewall only; each role owns
   its own rules and gates them on `base_firewall_enabled`. Never centralize
   per-service ports in one role again.
@@ -188,36 +217,10 @@ Key values (justification in [`architecture.md`](architecture.md)):
 - **No secrets in git:** no tokens, no kubeconfigs — k3s generates credentials and the
   role only reads the root kubeconfig in place (`0600`).
 
-## `zfs`
-
-**Purpose:** OpenZFS on hosts that own NAS disks, applied only to the `nas`
-group and gated by `zfs_enabled` (currently `false` while Aleph's USB pool is
-retired).
-
-| | |
-| --- | --- |
-| **Runs on** | `nas` (`plays/nas.yml`); only hosts listed in that inventory group |
-| **Repo** | OpenZFS `zfs-kmod` kABI repo; the signing key fingerprint is verified and the repo is managed directly with `gpgcheck=1` |
-| **Packages** | `kmod-zfs`, `zfs`, `mokutil`, `python3-dnf-plugin-post-transaction-actions`; `kernel-devel-<running>` for `sign-file`; `hdparm` when disk power management is enabled |
-| **Secure Boot** | generates `/var/lib/zfs-mok/{MOK.priv,MOK.der}` and signs every ZFS module; **enrolling the MOK and rebooting is manual** (see runbook) |
-| **Re-sign** | dnf `post-transaction-actions` hook on `kernel*` / `kmod-zfs*` |
-| **Pools** | `zfs_import_pools` imports named existing pools without creating/formatting; `zfs_pools` creates only explicitly configured new pools. Import `devices` are label-scanned hints and may be absent (degraded mirror); creation devices must all exist. Both require `/dev/disk/by-id/...` paths; `zfs_import_all` is off by default |
-| **Degraded recovery** | `zfs_auto_online` (default true) runs `zpool online` on every UNAVAIL member that ZFS can see again; `zfs_require_healthy` (default true) fails the play with the disk/replace diagnosis if a configured pool is still not ONLINE |
-| **Disk power** | `zfs_disk_apm_enabled` (default true) installs the `set-disk-apm.sh` helper and `/etc/udev/rules.d/99-zfs-disk-apm.rules`; sets APM `254` and standby timeout `0` on the whole disks behind `zfs_pools` / `zfs_import_pools`, both at play time and whenever udev sees a late USB enumeration |
-| **Datasets** | optional `zfs_datasets` with ZFS properties |
-| **Encrypted import** | optional Vault variable `zfs_dataset_key` is installed root-only; a systemd oneshot loads the key and mounts datasets after pool import and before `zfs-mount.service` |
-| **Scrub** | `zfs-scrub.timer`, `zfs_scrub_calendar` (Sun 03:00), `Persistent=true`; skips a running scrub and journals `zpool status -x` |
-
-**Why kmod and not DKMS:** no rebuild per kernel update. **Why by-id:** USB
-enumeration renumbers `/dev/sdX` on every boot, which is exactly what broke the
-old TrueNAS passthrough. **Why the MOK is local and manual:** AlmaLinux does not
-sign third-party modules, and firmware MOK enrollment cannot be automated by
-design.
-
 ## `rustfs`
 
 **Purpose:** run RustFS on the host's 240 GB SSD, reached through a Tailscale
-sidecar, without adding a Docker daemon or depending on the USB/ZFS pool.
+sidecar, without adding a Docker daemon or depending on any block device.
 
 | | |
 | --- | --- |
@@ -232,7 +235,13 @@ sidecar, without adding a Docker daemon or depending on the USB/ZFS pool.
 
 The role does not install Docker or `podman-compose`; Quadlet lets systemd
 manage the containers directly. It remains disabled until credentials are
-added to `inventory/group_vars/nas/vault.yml`.
+added to `inventory/group_vars/nas/vault.yml`. OS-specific runtime/package
+assumptions live in `roles/rustfs/vars/RedHat.yml` (Podman) and
+`roles/rustfs/vars/Debian.yml` (Podman plus the explicit rootful network stack:
+`netavark`, `aardvark-dns`, `nftables`, `crun`, `conmon`, `containers-common`);
+`defaults/main.yml`
+stays the public API. Its `41642/udp` firewalld rule is gated on
+`base_firewall_enabled` only, because `base` installs firewalld on both families.
 
 ## `usb_autosuspend`
 
@@ -243,13 +252,15 @@ hypervisors that USB-pass them through to TrueNAS.
 | --- | --- |
 | **Runs on** | hypervisors (`virtualization` play, tagged `usb_autosuspend` for targeted runs) |
 | **Switch** | `usb_autosuspend_enabled` (default **true**) |
+| **Devices** | `usb_autosuspend_vendors` is empty in the role defaults; this host sets `["0bda:9201"]` in `inventory/host_vars/k3s-01.yml` |
 | **What it installs** | `/etc/udev/rules.d/51-usb-autosuspend.rules` (`power/control=on`, `power/autosuspend_delay_ms=-1`) and `/etc/modprobe.d/50-usb-rtl9201.conf` (`usb-storage quirks=...:u`) |
 | **Intent** | keep the bridges powered at idle and avoid UAS-related resets that break the QEMU `usb-host` path mapping (`device undefined bus undefined`) |
 | **Apply at runtime** | reload + `udevadm trigger --action=change --subsystem-match=usb`; the role then reads every attached bridge's sysfs `power/control` and fails if it is still `auto`. The modprobe drop-in takes effect on the next `usb-storage` module load (reboot; never reload it under mounted disks) |
 | **Not a fix for** | `Cannot enable. Maybe the USB cable is bad?` — that is a physical link/power failure (cable, port, unpowered hub, enclosure supply), not autosuspend |
 
-The role does not remove the host's `usbcore.quirks` entry for `0bda:9201:k`,
-which only disables Link Power Management. Keep it; the two settings are complementary.
+The role does not remove the host's `usbcore.quirks` entry for `0bda:9201:k`
+(from `base_kernel_params` in `host_vars/k3s-01.yml`), which only disables Link Power
+Management. Keep it; the two settings are complementary.
 
 ## `scheduled_shutdown`
 
@@ -261,7 +272,7 @@ of the daily cycle.
 | **Runs on** | `server` (`plays/power.yml`), deliberately not `managed_nodes`, so a standby or docker-only node never inherits the schedule |
 | **Switch** | `scheduled_shutdown_enabled` (default **true**); `false` stops, disables **and removes** both units |
 | **Installs** | `/etc/systemd/system/scheduled-shutdown.service` + `.timer` (`0644`) |
-| **Calendar** | `scheduled_shutdown_calendar` — `*-*-* 20:00:00 America/Bogota`; the zone suffix is explicit, so the host clock zone is irrelevant |
+| **Calendar** | `scheduled_shutdown_calendar` — set in `inventory/group_vars/server.yml` (`*-*-* 20:00:00 America/Bogota`); the role default is empty, and the zone suffix is explicit so the host clock zone is irrelevant |
 | **Validates** | `systemd-analyze calendar` runs **before** any unit is written: a malformed expression or an unknown zone fails the play instead of arming a wrong timer |
 | **Power-off** | `Type=oneshot` → `/usr/sbin/shutdown -h now "<wall message>"`; graceful, so k3s and libvirt get their stop timeout |
 | **`Persistent=false`** | a missed window is never replayed — `Persistent=true` would power the node off right after a cold start |

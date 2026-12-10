@@ -1,0 +1,6 @@
+---
+# Site value for this deployment: advertise the node LAN into the tailnet.
+# The role default is empty so a role run cannot publish routes by accident;
+# the subnets to publish belong to the site inventory.
+base_tailscale_advertise_routes:
+  - 192.168.2.0/24

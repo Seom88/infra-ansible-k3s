@@ -8,20 +8,23 @@ reference, [`runbook.md`](runbook.md) for day-2 operations.
 
 ```
                       ┌────────────────────────────────────────────┐
-   Ansible control    │  site.yml (3 imports, ordered)             │
-   node (your laptop/ │   1. base play: assert + base (common      │
-   bastion)           │      firewall) on managed_nodes            │
-        │ SSH         │   2. k3s play on k3s_cluster: k3s_prereqs  │
-        │ become      │      → kernel_modules → longhorn_prereqs   │
-        │ pipelining  │      → k3s server (k3s.orchestration 1.2.2)│
-        └────────────►│      → k3s agents → Cilium → Argo CD       │
-                      │   3. virtualization play: cockpit on       │
-                      │      hypervisors                           │
+   Ansible control    │  site.yml (6 imports, ordered)             │
+   node (your laptop/ │   1. preflight: control node + platform    │
+   bastion)           │   2. base play: assert + base (common      │
+        │ SSH         │      firewall) on managed_nodes            │
+        │ become      │   3. k3s play on k3s_cluster: k3s_prereqs  │
+        │ pipelining  │      → kernel_modules → longhorn_prereqs   │
+        └────────────►│      → k3s server (k3s.orchestration 1.2.2)│
+                      │      → k3s agents → Cilium → Argo CD       │
+                      │   4. virtualization: cockpit on hypervisors│
+                      │   5. nas: RustFS                            │
+                      │   6. power: scheduled shutdown              │
                       └───────────────────┬────────────────────────┘
                                           │
                  ┌────────────────────────▼───────────────────────┐
-                 │  k3s-01  (AlmaLinux, ansible_host = Tailscale  │
-                 │          IP 100.96.189.24)                     │
+                 │  k3s-01  (AlmaLinux 9/10 or Debian 13,         │
+                 │          ansible_host = Tailscale IP           │
+                 │          100.96.189.24)                       │
                  │                                                │
                  │  k3s server ──── Cilium 1.20.2 ──── Argo CD    │
                  │  (cluster-init,    (kube-proxy replacement,    │
@@ -75,17 +78,22 @@ The other direction is *not* symmetrical: the LAN is not a second entrance to th
 authenticated by Tailscale, not by being on the switch.
 
 Ports opened in the public zone, each owned by the role that needs it
-(no central firewall role): `base` opens `41641/udp` (Tailscale), trusts
-`tailscale0` by interface and enables masquerade; `k3s_prereqs` opens
-`6443/tcp` (apiserver), `10250/tcp` (kubelet), `8472/udp` (VXLAN fallback),
-`4240/tcp` (Cilium health), `80/tcp` + `443/tcp` (Gateway) and trusts the pod /
-service CIDRs as sources; `cockpit` opens `9090/tcp` (service rule, only after
-the service is probed active). Every change is validated with
-`firewall-cmd --check-config` before reload.
+(no central firewall role): `base` installs and starts `firewalld` on both
+supported families, opens `41641/udp` (Tailscale), trusts `tailscale0` by
+interface and enables masquerade; `k3s_prereqs` opens `6443/tcp` (apiserver),
+`10250/tcp` (kubelet), `8472/udp` (VXLAN fallback), `4240/tcp` (Cilium health),
+`80/tcp` + `443/tcp` (Gateway) and trusts the pod / service CIDRs as sources;
+`cockpit` opens `9090/tcp` only after the web listener is probed active. Every
+change is validated with `firewall-cmd --check-config` before reload.
+
+Debian has no firewalld in its default install, so `base` installs it explicitly
+(`firewalld` + `python3-firewall`, both direct packages under the no-recommends
+policy). That keeps one firewall model across the two families instead of a
+second nftables/ufw code path.
 
 ## k3s configuration
 
-Pinned in `inventory/group_vars/all/main.yml`: **`k3s_version: v1.36.5+k3s1`**.
+Pinned in `inventory/group_vars/all/00-defaults.yml`: **`k3s_version: v1.36.5+k3s1`**.
 
 `server_config_yaml` turns k3s into "just the orchestration core":
 
@@ -160,9 +168,12 @@ GitOps layer's job.
 Longhorn itself is *not* installed by this playbook — only its **node prerequisites**
 (`roles/longhorn_prereqs`), because the release belongs in GitOps:
 
-- packages: `iscsi-initiator-utils`, `nfs-utils`, `cryptsetup`, `device-mapper`, `xfsprogs`
+- packages: `iscsi-initiator-utils`, `nfs-utils`, `cryptsetup`, `device-mapper`,
+  `xfsprogs` on EL; `open-iscsi`, `nfs-common`, `cryptsetup`, `dmsetup`, `xfsprogs`
+  on Debian
 - kernel modules: `iscsi_tcp`, `dm_crypt` (persisted via `/etc/modules-load.d/longhorn.conf`)
-- data path (`longhorn_prereqs_data_path`, default `/mnt/data`) must be **ext4 or xfs**,
+- data path (`longhorn_prereqs_data_path`, role default `/var/lib/longhorn`; this
+  cluster sets `/mnt/data` in `inventory/host_vars/k3s-01.yml`) must be **ext4 or xfs**,
   asserted with `findmnt` — Longhorn's `data_engine: v1` requires a real filesystem,
   not a bind mount over something exotic
 - verification is two-stage: `modinfo` vs `modules.builtin` (missing for this kernel →
@@ -172,21 +183,34 @@ Longhorn itself is *not* installed by this playbook — only its **node prerequi
 
 ## Host management surface
 
-`roles/cockpit` deliberately **asserts rather than installs**: the host must already
-provide Cockpit (your package policy, your choice). What the role owns:
+`roles/cockpit` **installs** Cockpit: the packages live in `vars/<os_family>.yml`
+(`cockpit` + `cockpit-machines` on both families, plus `cockpit-storaged` +
+`cockpit-packagekit` on Debian — only Recommends of the metapackage, so named
+explicitly under the no-recommends policy; `cockpit-networkmanager` is omitted
+because it needs NetworkManager) and are installed with
+`ansible.builtin.package` — Debian has no Cockpit in any stock
+cloud image, so asserting fails on a bare Debian host. What the role owns:
 
-- probe `cockpit.socket`/`cockpit.service` with `systemctl` — `service_facts` does not
-  see socket units — then open `9090` in the host firewall (firewalld daemon,
-  `cockpit` service rule)
-- libvirt stack (`libvirt`, `qemu-kvm`, `virt-install`) when `cockpit_install_libvirt`
-  is true; probe both monolithic (`libvirtd`) and modular (`virtqemud`, `virtstoraged`,
-  `virtnetworkd`, `virtnodedevd`) socket units and assert the required ones listen
+- enable and start `cockpit.socket`, then probe it with `systemctl` — `service_facts`
+  does not see socket units — and assert one of `cockpit.socket` / `cockpit.service`
+  is active. This gates the rest: if the console is not there, `9090` stays closed
+- open `9090/tcp` in the host firewall on both families (`base` installs firewalld on
+  Debian too); the explicit port is used instead of the firewalld `cockpit` service
+  definition, which Debian does not guarantee
+- libvirt stack when `cockpit_install_libvirt` is true (`libvirt`, `qemu-kvm`,
+  `virt-install` on EL; on Debian the full list in `vars/Debian.yml`:
+  `libvirt-daemon-system` — which already Depends on the QEMU/storage/network
+  drivers — `libvirt-daemon-plugin-lockd`, `libvirt-clients`, `libvirt-dbus`,
+  `virt-install`, `qemu-system-x86`, `qemu-utils`); socket units are probed per
+  distro (`vars/Debian.yml` probes the monolithic `libvirtd*` sockets plus
+  `virtlogd`/`virtlockd`, because trixie has no modular `virt*d` units) and
+  the required sockets are asserted to listen (`virt*d` drivers on EL, the monolithic
+  `/run/libvirt/libvirt-sock` on Debian)
 - storage pool `default` at `/home/libvirt/images`, autostart, with the correct SELinux
-  fcontext **`virt_image_t`** (verified: `qemu_image_t` is *wrong* for `virt_image_t`
-  paths — `semanage fcontext` rejects the mistaken pattern, and `restorecon` is applied
-  idempotently)
+  fcontext **`virt_image_t`** on the Red Hat family (verified: `qemu_image_t` is *wrong*);
+  Debian confines its guests with AppArmor, which does not restrict custom pool paths
 - **publishing the console in the tailnet** with `tailscale serve --bg --yes
-  https+insecure://localhost:9090`, behind the same package assertion (see
+  https+insecure://localhost:9090`, behind `cockpit_role_enabled` (see
   [`roles.md`](roles.md#cockpit) for why `https+insecure` and how the change signal is
   computed). This is not in `plays/virtualization.yml`: the play only lists roles, and the
   tunnel is a property of "this node has Cockpit", not of the play that happens to drive it.

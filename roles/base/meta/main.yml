@@ -3,13 +3,14 @@ galaxy_info:
   namespace: infra_k3s
   author: infra-k3s
   description: >-
-    Base OS layer for an AlmaLinux managed node: distribution guard rail,
-    generic packages (curl, tar, git), persistent systemd journal, time
+    Multi-distro-ready base OS layer for a managed node: distribution guard
+    rail, generic packages (curl, tar, git), persistent systemd journal, time
     synchronisation, host facts, the common host firewall (daemon running,
     Tailscale port/interface, masquerade), the kernel command line with the
     crashkernel reservation, the kdump crash capture service, and the Tailscale
-    subnet router that advertises the node LAN into the tailnet. No k3s payload
-    — that lives in k3s_prereqs.
+    subnet router that advertises the node LAN into the tailnet. Distribution
+    specifics live in vars/<os_family>.yml. No k3s payload — that lives in
+    k3s_prereqs.
   license: MIT
   min_ansible_version: "2.19"
   platforms:
@@ -17,10 +18,15 @@ galaxy_info:
       versions:
         - "9"
         - "10"
+    - name: Debian
+      versions:
+        - "all"  # Debian 13 (trixie); galaxy schema predates 13
   galaxy_tags:
     - alma
     - almalinux
     - rhel
+    - debian
+    - trixie
     - k3s
     - base
 

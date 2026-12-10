@@ -5,12 +5,21 @@ Day-2 operations: verify, re-run, upgrade, and debug. Architecture rationale is 
 
 ## First run
 
+Install Tailscale and join the tailnet on the node first — `base` asserts the
+daemon is already `Running` and refuses to continue without it.
+
 ```bash
 ansible-galaxy collection install -r requirements.yml   # k3s.orchestration tag 1.2.2
 $EDITOR inventory/hosts.yml                             # ansible_host + ansible_user per node
 ansible-playbook site.yml --syntax-check
 ansible-playbook site.yml
 ```
+
+Supported first-run targets are AlmaLinux 9/10 and Debian 13 (trixie). On Debian,
+use the netinst image, create the `ansible` user with sudo and `python3`, and give
+`/mnt/data` (Longhorn) and `/home` (RustFS) their own ext4/xfs filesystems. The
+`base` role writes the no-recommends APT policy itself; do not pre-install it by
+hand unless you are debugging that task.
 
 What to expect, in order:
 
@@ -24,7 +33,8 @@ What to expect, in order:
    for the running kernel.
 5. Argo CD — installs last, `wait` up to 900 s.
 6. Virtualization play (`cockpit` on hypervisors, own `9090` rule).
-7. Power play (`scheduled_shutdown` on the server) — arms the nightly 20:00
+7. Power play (`scheduled_shutdown` on the server) — arms the nightly
+   `scheduled_shutdown_calendar` from `inventory/group_vars/server.yml`
    `America/Bogota` power-off; see [Nightly power-off](#nightly-power-off).
 
 > **Reboot contract:** nothing reboots itself. If a role reports `reboot required`,
@@ -75,17 +85,51 @@ sysctl net.bridge.bridge-nf-call-iptables net.ipv4.ip_forward
 
 ## Common failures
 
-### `assert` failed: cockpit package not installed
+### `Refuse to open the port for a listener that does not exist` (cockpit)
 
-By design — the role never installs Cockpit. Install it with your package manager
-(`dnf install cockpit cockpit-machines`), start `cockpit.socket`, re-run.
+The role **installs** `cockpit` + `cockpit-machines` itself on both families (plus
+`cockpit-storaged`/`cockpit-packagekit` on Debian). If the
+socket assertion still fails, Cockpit is installed but its console is not listening:
+`systemctl status cockpit.socket` and `journalctl -u cockpit.socket -u
+cockpit.service`. Check `9090` with `ss -ltn` or `curl -k https://localhost:9090`.
+`base` installs firewalld on Debian too, and the role opens `9090/tcp` there, so
+`firewall-cmd --list-ports` should show it on both families.
+
+### Debian 13: verify the family-specific path
+
+The Debian path shares every play and task with EL; only `vars/Debian.yml` changes.
+After the first run:
+
+```bash
+# The policy the base role wrote (both must be false)
+apt-config dump | grep -iE 'Install-Recommends|Install-Suggests'
+
+# firewalld is installed and owns the same zones/ports as on EL
+systemctl is-active firewalld
+firewall-cmd --list-all
+
+# GRUB regeneration went through update-grub
+grep '^GRUB_CMDLINE_LINUX=' /etc/default/grub
+
+# kdump-tools is the Debian service, not kdump.service; USE_KDUMP must be 1
+# (the package ships 0, which disables kdump entirely)
+grep '^USE_KDUMP=' /etc/default/kdump-tools
+command -v makedumpfile
+systemctl status kdump-tools.service
+kdump-config show
+```
+
+Because recommends are disabled, a missing Cockpit module, QEMU driver, or Podman
+network helper is a **package-list bug**, not an APT default: add the exact package to
+the relevant `vars/Debian.yml` and re-run.
 
 ### `reboot required` from `kernel_modules` or `longhorn_prereqs`
 
 The module is missing **for this kernel** (`modinfo` finds nothing and it is not in
-`modules.builtin`). Reboot into the kernel that ships it (e.g. after `kernel-modules-extra`
-install) and re-run. If it appears in `modules.builtin`, it is built-in — no reboot
-needed; the roles distinguish these cases.
+`modules.builtin`). Reboot into the kernel that ships it (on EL, e.g. after
+`kernel-modules-extra`; Debian ships the modules in `linux-image`) and re-run. If it
+appears in `modules.builtin`, it is built-in — no reboot needed; the roles distinguish
+these cases.
 
 ### Cilium preflight: `helm` or kubeconfig missing
 
@@ -135,7 +179,7 @@ Pinned versions move deliberately — bump one pin at a time, re-run, verify:
 
 | Pin | Where |
 | --- | --- |
-| k3s | `inventory/group_vars/all/main.yml` → `k3s_version` |
+| k3s | `inventory/group_vars/all/00-defaults.yml` → `k3s_version` |
 | Cilium chart | `roles/cilium/defaults/main.yml` → `cilium_chart_version` |
 | Gateway API CRDs | `roles/cilium/defaults/main.yml` → `cilium_gateway_api_version` |
 | Argo CD chart | `roles/argocd/defaults/main.yml` → `argocd_chart_version` |
@@ -150,6 +194,9 @@ node at a time.
 ## Adding a node
 
 1. Add an `agent` host under `k3s_cluster` in `inventory/hosts.yml`.
+   Add `inventory/host_vars/<host>.yml` for per-node hardware data when needed
+   (for example `base_kernel_params`, `longhorn_prereqs_data_path`,
+   `usb_autosuspend_vendors` — see `docs/inventory.md`).
 2. Run `ansible-playbook site.yml` — the base play baselines it and the k3s
    play covers prereqs, agent join, and Longhorn prerequisites automatically.
 3. Verify: `kubectl get nodes` shows the new node `Ready`.
@@ -182,87 +229,24 @@ replayed at boot. Setting `scheduled_shutdown_enabled: false` stops, disables an
 The stop is graceful (`shutdown -h now`), so k3s gets its stop timeout instead of
 a hard reset; Longhorn volumes reattach and pods restart after the next boot.
 
-## ZFS on the host (NAS group)
+## Systemd journal persistence
 
-`plays/nas.yml` runs the `zfs` role on hosts in the `nas` group when
-`zfs_enabled` is true. Add the host, then configure existing pools to import, or
-new pools to create, using `/dev/disk/by-id/` devices. These are distinct
-operations: importing preserves the pool; `zfs_pools` invokes `zpool create` and
-must only be used for blank/new disks.
-
-> **Retired 2026-11-13:** RustFS and the personal data now live on the SSDs.
-> The USB `Data` pool was exported and `zfs_enabled` is `false`; the pool
-> definition remains in `inventory/group_vars/nas/main.yml` for a future
-> reimplementation. The live `zfs-unlock-pool.service` and `zfs-scrub.timer`
-> were disabled. To bring it back, reconnect both members, set
-> `zfs_enabled: true`, and apply `plays/nas.yml`.
+`base` keeps the systemd journal across reboots:
 
 ```bash
-ansible-playbook plays/nas.yml --check --diff   # see the plan first
-ansible-playbook plays/nas.yml
-```
-
-Aleph's existing `Data` mirror is listed under `zfs_import_pools`,
-identified by an attribute of the drive itself: `ata-<MODEL>_<SERIAL>` or
-`wwn-0x...`. Do not use the `usb-*` names: both USB-SATA bridges report the same
-generic serial, so those depend on the model string and the port.
-
-ZFS members carry raw ZFS labels, not `blkid` UUIDs; a vdev is identified by the
-GUIDs in its label (`zdb -l /dev/sdb1` prints them). Import scans
-`/dev/disk/by-id` and matches those GUIDs, so a renamed device does not break
-it: the configured paths are an existence guard and the path recorded in
-`zpool status` is only a hint. The role imports only the named pool (with `-f`,
-because it was last accessed by the TrueNAS VM) and never creates or formats
-disks. Inspect the pool and its datasets after import before declaring any
-dataset or mountpoint.
-
-For Aleph, the pool uses native ZFS encryption (`aes-256-gcm`, `keyformat=hex`).
-Keep the exported `Data` key as the `zfs_dataset_key` variable in the locally
-ignored `inventory/group_vars/nas/vault.yml` file, encrypted with Vault. The role
-writes it to `/root/.config/zfs/Data.key` (`root:root`, mode `0600`) without
-logging its contents, then installs a systemd unit that loads the key after pool
-import and before ZFS mounts datasets. Run with the Vault password prompt:
-
-```bash
-ansible-playbook plays/nas.yml --ask-vault-pass
-```
-
-The Vault file is ignored by Git in this repository; keep a secure backup of
-both it and the original TrueNAS key export. The pool key is necessarily present
-in plaintext on Aleph for unattended unlock, so root access to Aleph grants
-access to the data.
-
-### Journal persistence and disk power management
-
-Two host settings make a USB-disk failure diagnosable and less likely to repeat.
-`base` keeps the systemd journal across reboots, and `zfs` keeps the pool disks
-spinning:
-
-```bash
-# The inventory host is also in the `nas` group, so both plays load the
-# encrypted nas vault and need the Vault password even for the base play.
 ansible-playbook plays/base.yml --ask-vault-pass   # /var/log/journal + Storage=persistent
-ansible-playbook plays/nas.yml --ask-vault-pass    # hdparm APM 254 / standby off + udev rule
 ```
+
+(The inventory host is also in the `nas` group, so any play that loads
+`group_vars/nas/` needs the Vault password too.)
 
 Verify the live state, not only the files:
 
 ```bash
 journalctl --list-boots | tail -5
-sudo hdparm -B /dev/sdX | grep APM_level
-cat /etc/udev/rules.d/99-zfs-disk-apm.rules
 ```
 
-`zfs_disk_apm_enabled` (default true) installs
-`/usr/local/lib/zfs/set-disk-apm.sh` and a udev rule. The script resolves the
-stable `/dev/disk/by-id/wwn-*` paths, so it still matches after the kernel
-renames `sdX`; it runs when the disk is added, including a late USB enumeration.
-APM 254 keeps the heads loaded and standby timeout 0 disables standby. This
-avoids the spin-up current spike that can retrain or drop a bus-powered USB
-link. It is a mitigation, not a substitute for a good cable, a USB 3 port with
-enough power, or a powered hub/enclosure.
-
-### RustFS with Podman
+## RustFS with Podman (NAS host)
 
 RustFS is configured as a host service using Podman Quadlet (no Docker daemon or
 Compose provider). Add these values to the encrypted
@@ -283,14 +267,12 @@ ansible-playbook plays/nas.yml --ask-vault-pass
 Quadlet shares the pod network between `rustfs-ts` and `rustfs`; only UDP
 41642 is published on the host (41641 belongs to Aleph's host Tailscale daemon),
 while the existing Serve configuration proxies to ports 9000 and 9001. RustFS
-data now lives on the 240 GB SSD at `/home/rustfs/data`, independent of the USB
-ZFS pool; the old `/Data/Docker/rustfs` copy is retained only until the new
-location is verified. Podman healthchecks with systemd restart unhealthy
+data lives on the 240 GB SSD at `/home/rustfs/data`; the old `/Data/Docker/rustfs`
+copy is retained only until the new location is verified. Podman healthchecks with systemd restart unhealthy
 containers, replacing the Compose `autoheal` sidecar.
 
-Boot chain: `rustfs-pod` → `rustfs-ts` → `rustfs`. The pod unit no longer
-depends on `zfs-unlock-pool.service`; each container unit orders itself after
-the mount of its volumes. Nothing runs `systemctl enable`: Quadlet regenerates
+Boot chain: `rustfs-pod` → `rustfs-ts` → `rustfs`. Each container unit orders
+itself after the mount of its volumes; there is no storage-unlock dependency. Nothing runs `systemctl enable`: Quadlet regenerates
 the transient units from `/etc/containers/systemd` and applies their
 `[Install] WantedBy=` on every boot.
 
@@ -308,30 +290,6 @@ The volume is mounted without `:Z`, the container runs with
 and `rustfs.service` after applying, or reboot to exercise the real boot path.
 Delete stale `*.bak` files in `/etc/containers/systemd`.
 
-### Enroll the signing key (manual, once)
-
-Secure Boot is enabled on the target hosts and AlmaLinux does not sign
-third-party modules, so the role generates a local MOK and signs the modules,
-but the firmware must be told to trust that key. This is deliberately manual:
-
-```bash
-sudo mokutil --import /var/lib/zfs-mok/MOK.der   # choose a one-time password
-sudo reboot
-# In the blue MokManager screen: Enroll MOK -> Continue -> Yes -> password -> Reboot
-```
-
-Then confirm both the enrollment and the module:
-
-```bash
-mokutil --list-enrolled | grep -i "ZFS module signing"
-modinfo -F signer zfs
-sudo modprobe zfs && zpool status
-```
-
-Re-run `plays/nas.yml` afterwards: it reports `mok_enrolled: true` and loads the
-module. Kernel and `kmod-zfs` updates re-sign automatically through the dnf
-`post-transaction-actions` hook; no manual signing after the first enrollment.
-
 ## Nightly hygiene
 
 - `git status` — clean tree; `main` is the deliverable.
@@ -339,14 +297,13 @@ module. Kernel and `kmod-zfs` updates re-sign automatically through the dnf
   truth**, hand-edits are drift.
 - `ansible-lint` + `ansible-playbook site.yml --syntax-check` before every commit.
 
-### USB passthrough into a TrueNAS VM dropped (`device undefined bus undefined`)
+### USB passthrough into a VM dropped (`device undefined bus undefined`)
 
 Symptoms from the host (e.g. `Aleph`) and VM:
 
 - the Realtek RTL9201R bridge (`0bda:9201`) is under `usbfs` and QEMU
   pins `/dev/bus/usb/<bus>/<addr>`; after a reset the kernel number changes;
-- TrueNAS ZFS pool turns `DEGRADED`/`FAULTED`, drives come back as
-  `device undefined bus undefined`.
+- pass-through devices come back as `device undefined bus undefined`.
 
 Apply:
 
@@ -378,36 +335,14 @@ Power Management (`k`); it does not address UAS or autosuspend.
 #### `usb usbN-portN: Cannot enable. Maybe the USB cable is bad?`
 
 This loop is a **USB link-training/power failure**, not autosuspend and not a
-ZFS naming problem. The bridge never enumerates, so no `/dev/disk/by-id` path
-exists and `zpool` cannot open or online the member. Typical causes, in order:
+naming problem. The bridge never enumerates, so no `/dev/disk/by-id` path
+exists for the disk. Typical causes, in order:
 
 1. Cable or connector (the kernel says it explicitly; swap the cable first).
 2. Port or hub: try a different root port, avoid unpowered hubs, and check
    whether the device negotiated 5000M or fell back to 480M with `lsusb -t`.
 3. Enclosure power: two 2.5" HDDs on bus power can brown out at spin-up; use a
    powered hub or an enclosure with its own supply.
-4. Only after the disk appears in `lsblk`/`/dev/disk/by-id`, bring the vdev
-   back with `zpool online <pool> <vdev-or-guid>`. If the label is invalid,
-   `zpool replace` is required; never recreate the pool.
-
-On Aleph (2026-11-03) the HGST member failed to enable for ~9 minutes after
-boot, then enumerated at 480M, came back ONLINE and resilvered 129M
-automatically. The pool was never misnamed: `wwn-*`, `ata-*` and `usb-*`
-aliases all point at the same two disks. The role now also tries
-`zpool online` for UNAVAIL members and fails the play if the pool is still not
-ONLINE, so a lost mirror cannot pass silently.
-
-On Aleph (2026-11-10) the same port logged **1,741** `Cannot enable` retries
-from 09:03 until 11:01. The HGST did not enumerate at boot; the pool imported
-at 09:04 with only the Toshiba and ran degraded for two hours. At 11:01 the
-HGST appeared as `usb 1-4` at 480M (device number 21), ZFS auto-onlined it and
-resilvered 244M. The Toshiba then reported 58.1K checksum errors and 12K
-`ereport.fs.zfs.data` events; no permanent data errors remained. `zpool clear`
-returned the pool to ONLINE and a scrub was started. Both disks were still in
-standby despite being idle, so the role now sets APM 254 and disables standby
-(see [Journal persistence and disk power management](#journal-persistence-and-disk-power-management)).
-The journal was volatile until that day; it is now persistent so the next cold
-boot leaves evidence.
 
 If the retries persist after replacing the cable and moving to a rear USB 3
 port, replace the enclosure/bridge or move the disk to SATA: the Realtek

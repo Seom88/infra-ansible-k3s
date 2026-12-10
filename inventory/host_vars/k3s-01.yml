@@ -1,0 +1,23 @@
+---
+# Hardware and site data for this specific machine. These are not role
+# defaults: another node can need a different kernel command line, a different
+# data disk or different USB bridges, so they live next to the host.
+#
+# crashkernel reserves memory for the kdump capture kernel (512M above 4G, no
+# low reservation) and usbcore.quirks=0bda:9201:k disables USB Link Power
+# Management for the Realtek RTL9201R USB-SATA bridge on this node.
+base_kernel_params:
+  - name: crashkernel
+    value: "512M,high"
+  - name: crashkernel
+    value: "0,low"
+  - name: usbcore.quirks
+    value: "0bda:9201:k"
+
+# Dedicated Longhorn SSD mount point on this host.
+longhorn_prereqs_data_path: /mnt/data
+
+# USB bridges to keep powered (vendor:product). Matched per pair by udev and the
+# usb-storage quirks drop-in.
+usb_autosuspend_vendors:
+  - "0bda:9201"

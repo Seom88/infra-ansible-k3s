@@ -1,9 +1,13 @@
+- name: Load the distribution-specific variables
+  ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+  when: k3s_prereqs_role_enabled | bool
+
 - name: Install the k3s host prerequisites
   when: k3s_prereqs_role_enabled | bool
   block:
 
     - name: Install the k3s host packages
-      ansible.builtin.dnf:
+      ansible.builtin.package:
         name: "{{ k3s_prereqs_packages }}"
         state: present
 

@@ -1,0 +1,50 @@
+---
+- name: Preflight the control node
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  become: false
+
+  tasks:
+    - name: Require an ansible-core version this repository supports
+      ansible.builtin.assert:
+        that:
+          - ansible_version.full is version('2.15', '>=')
+        fail_msg: >-
+          This repository needs ansible-core 2.15 or newer. This control node
+          runs {{ ansible_version.full }}; upgrade ansible before running the
+          playbook. No managed node has been contacted.
+
+    - name: Require at least one host in the server group
+      ansible.builtin.assert:
+        that:
+          - groups['server'] | default([]) | length > 0
+        fail_msg: >-
+          The inventory defines no hosts in the "server" group. Add the k3s
+          server to the inventory before running the playbook.
+
+- name: Preflight the managed nodes
+  hosts: managed_nodes
+  gather_facts: true
+  become: false
+
+  tasks:
+    - name: Require a supported platform
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] in base_supported_platforms
+          - ansible_facts['distribution_major_version'] in base_supported_platforms[ansible_facts['os_family']]
+        fail_msg: >-
+          This node runs {{ ansible_facts['distribution'] }}
+          {{ ansible_facts['distribution_major_version'] }}
+          ({{ ansible_facts['os_family'] }}), which this repository does not
+          support. Supported platforms are:
+          {{ base_supported_platforms | to_nice_json }}.
+
+    - name: Require systemd as the service manager
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['service_mgr'] == 'systemd'
+        fail_msg: >-
+          This node uses {{ ansible_facts['service_mgr'] }} as its service
+          manager, but this repository requires systemd.

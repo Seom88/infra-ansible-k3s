@@ -1,14 +1,5 @@
 k3s_prereqs_role_enabled: true
 
-# socat has no consumer elsewhere in this repo (verified by grep before the
-# move): it only matters for k3s/Longhorn-ecosystem troubleshooting, so it
-# lives here instead of the generic base packages.
-k3s_prereqs_packages:
-  - socat
-
-k3s_prereqs_kernel_modules_extra_package: kernel-modules-extra
-k3s_prereqs_kernel_modules_extra_required_major: 10
-
 # helm-diff powers kubernetes.core.helm idempotency checks; pin it for reproducible runs.
 k3s_prereqs_helm_diff_version: "3.15.15"
 k3s_prereqs_helm_diff_git_tag: "v{{ k3s_prereqs_helm_diff_version }}"

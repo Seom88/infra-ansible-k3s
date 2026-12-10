@@ -13,9 +13,13 @@ galaxy_info:
       versions:
         - "9"
         - "10"
+    - name: Debian
+      versions:
+        - "all"  # Debian 13 (trixie); galaxy schema predates 13
   galaxy_tags:
     - usb
     - almalinux
+    - debian
     - truenas
     - udev
     - kvm

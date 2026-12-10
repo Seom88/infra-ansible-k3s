@@ -1,0 +1,53 @@
+---
+# Internal implementation details for the Debian family (Debian 13 trixie).
+# These values are loaded by the role with include_vars, so they take
+# precedence over the role defaults. They are not part of the inventory API:
+# override the public switches in defaults/main.yml instead.
+#
+# The host runs with APT::Install-Recommends/Suggests disabled (see
+# base_apt_no_recommends). Everything this role needs beyond a direct
+# dependency is therefore listed here explicitly: firewalld needs its Python
+# binding for ansible.posix.firewalld, and curl needs the CA bundle for the
+# Helm download in k3s_prereqs. ca-certificates is a Recommends of curl on
+# Debian, so no-recommends would otherwise leave HTTPS verification broken.
+base_packages:
+  - curl
+  - ca-certificates
+  - tar
+  - git
+  - firewalld
+  - python3-firewall
+  - chrony
+  - iptables
+  - kmod
+  - python3-apt
+
+base_time_sync_service: chrony
+
+# Debian keeps the kdump tooling in kdump-tools (which depends on
+# kexec-tools). Its service is kdump-tools.service and its configuration is a
+# shell-style /etc/default file, not the EL /etc/kdump.conf.
+base_kdump_packages:
+  - kdump-tools
+  # Only a Recommend of kdump-tools: without it kdump-tools falls back to a
+  # plain cp of /proc/vmcore instead of makedumpfile's filtered, compressed
+  # dump. Listed explicitly because this host disables Recommends.
+  - makedumpfile
+base_kdump_service: kdump-tools.service
+base_kdump_conf_file: /etc/default/kdump-tools
+base_kdump_status_command: kdump-config show
+# /etc/default/kdump-tools ships USE_KDUMP=0, and with it kdump-tools takes
+# no action at all. The role flips it to 1; the variable is absent on EL,
+# where /etc/kdump.conf has no such switch.
+base_kdump_use_kdump: 1
+# No auto_reset_crashkernel equivalent: the variable is intentionally absent,
+# so the role skips the EL-only lineinfile task. base_kernel_params remains the
+# authoritative crashkernel= reservation.
+
+# Debian's update-grub regenerates /boot/grub/grub.cfg and does not accept -o
+# or the BLS flag. /etc/kernel/cmdline is a systemd-boot convention and is not
+# used by GRUB here, so the role leaves it alone (empty path).
+base_grub_config_file: /boot/grub/grub.cfg
+base_grub_mkconfig_command: update-grub
+base_grub_mkconfig_bls_args: ""
+base_kernel_cmdline_file: ""

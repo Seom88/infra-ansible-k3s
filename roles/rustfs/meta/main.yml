@@ -1,8 +1,18 @@
 ---
 galaxy_info:
   role_name: rustfs
-  author: local
+  namespace: infra_k3s
+  author: infra-k3s
   description: Run RustFS with a Tailscale sidecar using rootful Podman Quadlet.
-  min_ansible_version: "2.14"
+  license: MIT
+  min_ansible_version: "2.19"
+  platforms:
+    - name: EL
+      versions:
+        - "9"
+        - "10"
+    - name: Debian
+      versions:
+        - "all"  # Debian 13 (trixie); galaxy schema predates 13
 
 dependencies: []

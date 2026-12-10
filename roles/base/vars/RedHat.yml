@@ -1,0 +1,29 @@
+---
+# Internal implementation details for the RedHat/EL family (AlmaLinux 9/10).
+# These values are loaded by the role with include_vars, so they take
+# precedence over the role defaults. They are not part of the inventory API:
+# override the public switches in defaults/main.yml instead.
+base_packages:
+  - curl
+  - tar
+  - git
+
+base_time_sync_service: chronyd
+
+# AlmaLinux 9 ships kdumpctl inside kexec-tools; AlmaLinux 10 split it into
+# kdump-utils (kexec-tools still provides the kexec userspace tools).
+base_kdump_packages: >-
+  {{ ['kdump-utils'] if ansible_facts['distribution_major_version'] | int >= 10
+     else ['kexec-tools'] }}
+base_kdump_service: kdump.service
+base_kdump_conf_file: /etc/kdump.conf
+base_kdump_auto_reset_crashkernel: false
+base_kdump_status_command: kdumpctl status
+
+base_grub_config_file: /boot/grub2/grub.cfg
+# Full regeneration command for this family. The BLS flag is separate because
+# it only exists on grub2-mkconfig and only applies when BLS snippets are used
+# (EL10); update-grub on Debian has no equivalent and must not receive it.
+base_grub_mkconfig_command: "grub2-mkconfig -o {{ base_grub_config_file }}"
+base_grub_mkconfig_bls_args: "--update-bls-cmdline"
+base_kernel_cmdline_file: /etc/kernel/cmdline
