@@ -303,25 +303,34 @@
             path: "{{ base_grub_defaults_file }}"
           register: base_grub_defaults_probe
 
+        # Probed by path, not with `command -v`: the command module runs no
+        # shell, so the shell builtin would always report "not found". The
+        # stat loop also covers tools that live outside the sudo PATH.
         - name: Look for the GRUB regeneration tool on this node
-          ansible.builtin.command: "command -v {{ base_grub_mkconfig_command.split() | first }}"
+          ansible.builtin.stat:
+            path: "{{ item }}/{{ base_grub_mkconfig_command.split() | first | basename }}"
+          loop:
+            - /usr/sbin
+            - /sbin
+            - /usr/bin
+            - /bin
+          loop_control:
+            label: "{{ item }}"
           register: base_grub_tool_probe
-          changed_when: false
-          failed_when: false
-          check_mode: false
 
         - name: Refuse to manage the kernel command line without GRUB tooling
           ansible.builtin.assert:
             that:
               - base_grub_defaults_probe.stat.exists
-              - base_grub_tool_probe.rc == 0
+              - base_grub_tool_probe.results | selectattr('stat.exists') | list | length > 0
             fail_msg: >-
               This role manages kernel parameters through
               {{ base_grub_defaults_file }} and
-              `{{ base_grub_mkconfig_command.split() | first }}`, but
+              `{{ base_grub_mkconfig_command.split() | first | basename }}`, but
               {% if not base_grub_defaults_probe.stat.exists -%}
-              {{ base_grub_defaults_file }} does not exist{%- elif base_grub_tool_probe.rc != 0 -%}
-              {{ base_grub_mkconfig_command.split() | first }} is not on PATH{%- endif -%}.
+              {{ base_grub_defaults_file }} does not exist{%- else -%}
+              {{ base_grub_mkconfig_command.split() | first | basename }} was not found in
+              /usr/sbin, /sbin, /usr/bin or /bin{%- endif -%}.
               Install GRUB2 tooling for this distribution family or set
               base_kernel_params: [] to stop managing the kernel command line.
 

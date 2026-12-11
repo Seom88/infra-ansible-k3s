@@ -48,6 +48,6 @@ base_kdump_use_kdump: 1
 # or the BLS flag. /etc/kernel/cmdline is a systemd-boot convention and is not
 # used by GRUB here, so the role leaves it alone (empty path).
 base_grub_config_file: /boot/grub/grub.cfg
-base_grub_mkconfig_command: update-grub
+base_grub_mkconfig_command: /usr/sbin/update-grub
 base_grub_mkconfig_bls_args: ""
 base_kernel_cmdline_file: ""
