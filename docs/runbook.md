@@ -256,6 +256,201 @@ node at a time.
    play covers prereqs, agent join, and Longhorn prerequisites automatically.
 3. Verify: `kubectl get nodes` shows the new node `Ready`.
 
+## TPM2 unlock of the root LUKS volume
+
+`roles/tpm_unlock` prepares the boot path — dracut, the root crypttab line and
+the initramfs — but it never enrolls the token. Enrollment is a manual operator
+step because it consumes a LUKS2 keyslot and must happen on the unlocked host.
+The role runs as part of `plays/base.yml` after `base`; the first run prepares
+the path and prints the enrollment command.
+
+### Preconditions
+
+- root is LUKS2 (`cryptsetup luksDump /dev/nvme0n1p3` → `Version: 2`), the TPM2
+  resource manager exists (`/dev/tpmrm0`), and Secure Boot is enabled;
+- the existing LUKS passphrase is known and stored outside the repo — it is the
+  recovery path;
+- physical or serial-console access for any boot that may prompt for a
+  passphrase (boot tests, rollback, firmware-change recovery). The initrd
+  carries no SSH login, and Tailscale/LAN management paths only exist after
+  root has mounted, so neither can answer a passphrase prompt.
+
+### First run: prepare the boot path
+
+```bash
+ansible-playbook plays/base.yml --limit k3s-01 --ask-vault-pass
+# or the full site play:
+ansible-playbook site.yml --limit k3s-01 --ask-vault-pass
+```
+
+The role installs dracut/TPM2 userspace, writes
+`/etc/dracut.conf.d/99-tpm2-unlock.conf`, rewrites only the
+`nvme0n1p3_crypt` line in `/etc/crypttab`, rebuilds the running kernel's
+initramfs and prints the enrollment command. It does **not** enroll anything.
+Read the output: the `lsinitrd` assertion must pass and the role must not report
+a missing `rd.luks.uuid=`/`rd.lvm.vg=` token. Until the token is enrolled, the
+next boot still asks for the passphrase.
+
+### Enroll the TPM2 token (manual)
+
+While the root volume is unlocked, as root:
+
+```bash
+sudo systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 /dev/nvme0n1p3
+```
+
+It asks for the current LUKS passphrase to unlock the volume, then writes a new
+`systemd-tpm2` token bound to PCRs `0+7`; the passphrase keyslot stays. Verify:
+
+```bash
+sudo cryptsetup luksDump /dev/nvme0n1p3 | grep -A6 -i tokens   # systemd-tpm2
+sudo systemd-cryptenroll --tpm2-device=list                    # the TPM is visible
+```
+
+### Record the enrollment and re-run
+
+After the token exists, re-run the play. No inventory variable needs
+flipping: the role detects the `systemd-tpm2` token and records
+`/etc/tpm-unlock/token-enrolled` on the host. From then on, a run that finds
+the marker but no token fails instead of only printing the command, so a
+lost or wiped enrollment cannot pass unnoticed. (`tpm_unlock_require_token:
+true` remains available as an override to fail even before any enrollment.)
+
+```bash
+ansible-playbook plays/base.yml --limit k3s-01 --ask-vault-pass
+```
+
+### Reboot and verify
+
+```bash
+sudo reboot
+# no passphrase prompt should appear
+cryptsetup status nvme0n1p3_crypt
+journalctl -b | grep -i cryptsetup
+```
+
+`cryptsetup status` should show the LUKS2 device and mapper; the journal should
+show `systemd-cryptsetup` unlocking it through the token before the root mount.
+Run this reboot — and any other boot that may prompt — from the physical or
+serial console, for the reason given in Preconditions.
+
+### Fallback boot and permanent rollback
+
+If the token no longer unseals — the actual emergency, for example after a
+firmware or Secure Boot change — no GRUB edit is needed: the TPM2 attempts
+fail, `systemd-cryptsetup` falls back, and with `headless=0` on the root
+crypttab line it prompts for the passphrase. Boot from the console and enter
+it.
+
+Trying to *force* a passphrase prompt while a valid token is enrolled is
+different, and there is no *supported* GRUB-only way to do it on systemd 257:
+no `rd.luks.options=` form disables every TPM attempt.
+Pressing `e` in GRUB and appending a UUID-scoped override that omits
+`tpm2-device=` —
+
+```
+rd.luks.options=9a4f6b4f-6163-4d09-91a6-72e9b444207d=luks,discard,x-initrd.attach,headless=0
+```
+
+— disables the strict systemd TPM2 attempt (which only runs when
+`tpm2-device=` is present), but it does not guarantee a prompt: when the
+crypttab key file is `none`, `systemd-cryptsetup` also tries the generic
+libcryptsetup token plugins, which auto-discover the TPM, and the plugin is
+present in this initrd because of the `tpm2-tss` dracut module. If the token
+still unseals, that boot may succeed unattended despite the override; an
+unattended result does **not** prove the passphrase prompt works. Do not use
+`tpm2-device=no` either: it is not a documented value — anything other than
+`auto` is parsed as a device path, so it only "works" via an invalid-device
+error. (The code has a `SYSTEMD_CRYPTSETUP_USE_TOKEN_MODULE=0` kill switch
+for the plugin path. Kernel-command-line `systemd.setenv=` is documented in
+general and can inject it into the initrd systemd, but the variable itself is
+listed as unsupported with no stability guarantee (`docs/ENVIRONMENT.md`) and
+is not documented for this purpose, and the combination is untested on this
+host. Do not rely on it — use the wipe-slot test below.)
+
+The scoped form still matters for the override above: a bare
+`rd.luks.options=...` only sets defaults for devices specified solely on the
+kernel command line without a crypttab entry, so it does not override the
+root line. The UUID-scoped form replaces the entry's option list for that
+boot, so repeat the options the root entry needs (`x-initrd.attach` in
+particular).
+
+To positively test the passphrase prompt while the token is valid, remove
+the token temporarily (this wipes TPM2 slots only, never the passphrase
+slot), reboot from the console, confirm the prompt, then re-enroll:
+
+```bash
+sudo systemd-cryptenroll --wipe-slot=tpm2 /dev/nvme0n1p3
+sudo reboot   # from the physical/serial console; expect a passphrase prompt
+# afterwards, re-enroll with the command under "Re-enrollment" below
+```
+
+To disable TPM2 unlock permanently, restore the manual state, wipe the TPM2
+slot, and prove the rebuilt initrd boots with a passphrase:
+
+```bash
+# 1. edit /etc/crypttab: remove tpm2-device=auto,headless=0 from the
+#    nvme0n1p3_crypt line, keep luks,discard,x-initrd.attach
+# 2. remove the dracut drop-in and the enrollment marker
+sudo rm /etc/dracut.conf.d/99-tpm2-unlock.conf
+sudo rm -f /etc/tpm-unlock/token-enrolled
+# 3. wipe the TPM2 keyslot (mandatory: TPM2 slots only, never the
+#    passphrase slot; without this the token may still be attempted by the
+#    generic libcryptsetup plugin path described above)
+sudo systemd-cryptenroll --wipe-slot=tpm2 /dev/nvme0n1p3
+# 4. rebuild the running kernel image (same form as the role's handler)
+sudo dracut --force /boot/initrd.img-$(uname -r) $(uname -r)
+# 5. the rebuilt image must still carry the root unlock path, LVM included
+sudo lsinitrd /boot/initrd.img-$(uname -r) | grep -E 'etc/crypttab|systemd-cryptsetup|dm-crypt|usr/sbin/lvm|etc/lvm/lvm.conf'
+#    and its crypttab copy must keep the root line (luks,discard,
+#    x-initrd.attach) with no tpm2-device= left on it
+sudo lsinitrd -f /boot/initrd.img-$(uname -r) /etc/crypttab | grep 'nvme0n1p3_crypt'
+```
+
+Then set `tpm_unlock_enabled: false` in `inventory/host_vars/k3s-01.yml` so the
+role does not re-add the drop-in on the next run. The role has no automatic
+undo: disabling it stops managing the files but leaves them in place. Finish
+with a console reboot: expect a passphrase prompt, then confirm after login
+that `cryptsetup status nvme0n1p3_crypt` is active,
+`journalctl -b | grep -i cryptsetup` shows no TPM2 token unlock, and
+`cryptsetup luksDump /dev/nvme0n1p3` shows no `systemd-tpm2` token while the
+passphrase keyslot remains.
+
+### Re-enrollment after a firmware or Secure Boot change
+
+PCR 0 (firmware code) and PCR 7 (Secure Boot state/certificates) change on BIOS,
+UEFI, Secure Boot or firmware updates, so the old token no longer unseals. With
+the passphrase still valid, replace the token:
+
+```bash
+sudo systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=0+7 /dev/nvme0n1p3
+```
+
+The enrollment is completed first; the old TPM2 slots are wiped only if it
+succeeds.
+
+### What the PCR choice does and does not protect
+
+PCRs `0+7` bind the token to firmware code and Secure Boot state; kernel
+upgrades do not change either, so they do not require re-enrollment. They do
+**not** protect an unencrypted `/boot`: a modified kernel or initramfs is not
+measured by PCR 0 or 7, so the TPM would still unseal the root key. Treat boot
+integrity as part of the threat model: set a UEFI administrator password,
+disable removable boot devices, and keep `/boot` on the internal disk. For
+stronger binding, use a Unified Kernel Image (UKI) with `systemd-boot` and
+`ukify`, enroll PCR 11 (optionally signed), or use `systemd-pcrlock`; those
+measure the kernel/initramfs path that `0+7` does not.
+
+### Troubleshooting
+
+| Symptom | Cause and action |
+| --- | --- |
+| `TPM2 support not installed` | systemd cannot load its TPM2 stack. Install `tpm2-tools` (it pulls `libtss2`) and check `systemd-cryptenroll --tpm2-device=list`. If it persists in the initrd, re-run `plays/base.yml` so dracut rebuilds the image with `libtss2-esys` and the TPM2 token plugin (the role asserts both); only if it still persists after the rebuild does the systemd build lack TPM2 support. |
+| `TPM does not support AES-128-CFB` | the TPM/firmware lacks the symmetric mode systemd uses to seal the key. `tpm2-tools`/`libtss2` are necessary but cannot add it; check `tpm2_getcap algorithms`. Without it, stay on the passphrase keyslot. |
+| Token present but boot asks for a passphrase | expected fallback when the token does not unseal. Confirm `headless=0` is on the root crypttab line and `tpm2-device=auto` is present; the passphrase still boots. |
+| `rd.luks.uuid=` or `rd.lvm.vg=` missing | the initramfs cannot find root or activate the VG. Check `/proc/cmdline` and `/etc/default/grub`, fix `base_kernel_params`, re-run `base`, and do not reboot until the role's assertion passes. |
+| kdump stopped working after dracut | dracut Conflicts with `initramfs-tools`, but `kdump-tools` still needs `/usr/sbin/mkinitramfs` and `/etc/initramfs-tools/initramfs.conf`. Reinstall `initramfs-tools-core`; never purge it. `kdump-config show` reports the state. |
+
 ## Nightly power-off
 
 `roles/scheduled_shutdown` owns one systemd timer on the cluster server

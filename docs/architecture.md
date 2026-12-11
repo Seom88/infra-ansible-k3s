@@ -165,6 +165,35 @@ GitOps layer's job.
 
 ## Storage
 
+### Boot and root storage
+
+The node boots from an unencrypted `/boot` and a LUKS2 root partition:
+
+```
+/dev/nvme0n1p3  LUKS2  UUID 9a4f6b4f-6163-4d09-91a6-72e9b444207d
+  └─ systemd-cryptsetup (dracut initramfs)
+       └─ /dev/mapper/nvme0n1p3_crypt
+            └─ LVM  Aleph-vg
+                 └─ root LV  →  /
+```
+
+`base` writes the scoped kernel parameters
+`rd.luks.uuid=luks-9a4f6b4f-6163-4d09-91a6-72e9b444207d` and
+`rd.lvm.vg=Aleph-vg`; it does not use unscoped `rd.luks=1`/`rd.auto`. dracut
+builds the initramfs with `crypt`, `systemd`, `systemd-cryptsetup`, `tpm2-tss`
+and `lvm`, so `systemd-cryptsetup` unlocks the root volume in early boot and LVM
+can activate `Aleph-vg` before the root mount. When `tpm_unlock_enabled` is
+true, the root crypttab line carries `tpm2-device=auto` and, once enrolled, a
+TPM2 token unlocks it; the token is enrolled manually (the role only prepares the path) and the
+passphrase keyslot remains as recovery.
+
+`/boot` is not encrypted and is not measured by the TPM2 PCRs `0+7`; see the
+runbook for the boot-integrity consequences. `/mnt/data` is a separate LUKS
+volume opened with its own keyfile, not through this TPM2 path, and Longhorn
+PVCs keep their own LUKS handling.
+
+### Longhorn prerequisites
+
 Longhorn itself is *not* installed by this playbook — only its **node prerequisites**
 (`roles/longhorn_prereqs`), because the release belongs in GitOps:
 

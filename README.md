@@ -81,6 +81,7 @@ values/                   # single source of truth for both Helm charts
   argocd/values.yaml      # + values-dev.yaml single-node overlay
 roles/
   base/                   # EL9/10 + Debian 13 baseline: packages, firewall, GRUB, kdump
+  tpm_unlock/             # Debian 13 opt-in TPM2 unlock of the root LUKS2 volume via dracut
   k3s_prereqs/            # k3s payload: Helm + helm-diff, socat, EL kernel-modules-extra, k3s firewall
   kernel_modules/         # br_netfilter, overlay, sysctls, reboot-required detection
   cockpit/                # Cockpit on EL9/10 + Debian 13, libvirt, pool, own 9090 firewall rule
@@ -100,6 +101,7 @@ public, distro-neutral API you can override from inventory, while
 repositories, GRUB paths) loaded with `include_vars`. The latter outranks inventory by
 design. Both `RedHat.yml` (EL9/10) and `Debian.yml` (Debian 13) ship for every role
 with OS-specific logic: `base`, `k3s_prereqs`, `longhorn_prereqs`, `cockpit`, `rustfs`.
+`tpm_unlock` is Debian 13 only and ships only `vars/Debian.yml`.
 
 Debian hosts are installed with `APT::Install-Recommends "false"` and
 `APT::Install-Suggests "false"` (`roles/base` writes

@@ -52,7 +52,7 @@ below.
 | `roles/<role>/defaults/main.yml` | The role's public, distro-neutral API and safe fallbacks | `base_firewall_enabled`, `longhorn_prereqs_enabled`, empty `base_kernel_params` |
 | `inventory/group_vars/all/` | Values shared by the whole deployment | k3s version, pod/service CIDRs, `tailscale_cidr`, `manage_firewall`, `base_supported_platforms` |
 | `inventory/group_vars/<group>/` | Policy for one group | `scheduled_shutdown_calendar` for `server`, RustFS settings for `nas` |
-| `inventory/host_vars/<host>.yml` | Hardware and site facts for one node | `base_kernel_params`, `longhorn_prereqs_data_path`, `usb_autosuspend_vendors` |
+| `inventory/host_vars/<host>.yml` | Hardware and site facts for one node | `base_kernel_params`, `tpm_unlock_*`, `longhorn_prereqs_data_path`, `usb_autosuspend_vendors` |
 | `roles/<role>/vars/<os_family>.yml` | Internal distro implementation (not user configurable) | EL package names, repository URLs, GRUB paths |
 
 A useful test: if the value would change when the same role runs on a different
@@ -70,10 +70,28 @@ belongs in `vars/<os_family>.yml`; if it is a supported knob, it belongs in `def
 | [`../inventory/group_vars/server.yml`](../inventory/group_vars/server.yml) | `scheduled_shutdown_calendar`, `scheduled_shutdown_message` |
 | [`../inventory/group_vars/nas/main.yml`](../inventory/group_vars/nas/main.yml) | RustFS switches |
 | [`../inventory/group_vars/nas/vault.yml`](../inventory/group_vars/nas/vault.yml) | Encrypted secrets (RustFS credentials; the retired ZFS dataset key may still be present) |
-| [`../inventory/host_vars/k3s-01.yml`](../inventory/host_vars/k3s-01.yml) | `base_kernel_params` (crashkernel + USB quirk), `longhorn_prereqs_data_path: /mnt/data`, `usb_autosuspend_vendors` |
+| [`../inventory/host_vars/k3s-01.yml`](../inventory/host_vars/k3s-01.yml) | `base_kernel_params` (crashkernel, USB quirk, `rd.luks.uuid=luks-9a4f6b4f-…`, `rd.lvm.vg=Aleph-vg`), `longhorn_prereqs_data_path: /mnt/data`, `usb_autosuspend_vendors`, and the `tpm_unlock_*` root-LUKS keys |
 
 The former single `group_vars/all/main.yml` no longer exists: shared defaults are
 split by concern into the numbered files above so a site override is a one-file edit.
+
+### k3s-01 boot-path variables
+
+`k3s-01` describes its root LUKS2/LVM boot path in `host_vars`:
+
+| Key | Value |
+| --- | --- |
+| `tpm_unlock_enabled` | `true` (opt in; the role default is `false`) |
+| `tpm_unlock_luks_device` | `/dev/nvme0n1p3` |
+| `tpm_unlock_luks_uuid` | `9a4f6b4f-6163-4d09-91a6-72e9b444207d` |
+| `tpm_unlock_crypttab_name` | `nvme0n1p3_crypt` |
+| `tpm_unlock_lvm_vg` | `Aleph-vg` |
+| `tpm_unlock_tpm2_pcrs` | `0+7` |
+
+`base_kernel_params` also carries the matching scoped kernel parameters
+`rd.luks.uuid=luks-9a4f6b4f-6163-4d09-91a6-72e9b444207d` and
+`rd.lvm.vg=Aleph-vg`. Unscoped `rd.luks=1`/`rd.auto` are intentionally absent:
+they would also attempt the `mnt-data` volume and Longhorn PVC devices.
 
 ## Platform contract
 
@@ -122,7 +140,8 @@ Roles that install packages or manage OS services keep their distro details in
   knobs. Override the public default instead of the `vars/` file.
 
 Both `RedHat.yml` and `Debian.yml` are provided for `base`, `k3s_prereqs`,
-`longhorn_prereqs`, `cockpit`, and `rustfs`. Debian runs with
+`longhorn_prereqs`, `cockpit`, and `rustfs`; `tpm_unlock` is Debian 13 only and
+ships only `vars/Debian.yml`. Debian runs with
 `APT::Install-Recommends "false"` and `APT::Install-Suggests "false"` written by
 `base`, so a component Debian only lists as `Recommends` must be named explicitly
 in `Debian.yml`.

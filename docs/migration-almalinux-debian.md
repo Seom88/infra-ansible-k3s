@@ -182,6 +182,14 @@ failed `EXIT=4` "no vault secrets found" and touched nothing. If a role reports
 - [ ] Delete interim copies (`/root/home-tmp/`, `/srv/home/`) only on operator OK.
       Backups are deleted by the operator, days later, as rollback.
 
+> **TPM2 root unlock (Debian 13).** Debian's initramfs-tools route ignores
+> `tpm2-device=` in crypttab: `cryptsetup-initramfs` drops unknown options, so
+> the root volume would still prompt for a passphrase. TPM2 unlock therefore
+> uses dracut (the `tpm_unlock` role), which keeps the option in the initramfs
+> crypttab and pulls in `systemd-cryptsetup`/`tpm2-tss`. It is opt-in and the
+> token is enrolled manually; see
+> [`runbook.md`](runbook.md#tpm2-unlock-of-the-root-luks-volume).
+
 ## Problems encountered
 
 1. **Orphan pods after `systemctl stop k3s` (AlmaLinux backup).** `KillMode=process`
