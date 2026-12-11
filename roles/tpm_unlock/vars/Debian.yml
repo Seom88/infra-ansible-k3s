@@ -1,0 +1,25 @@
+---
+# Internal implementation details for the Debian family (Debian 13 trixie).
+# Loaded by tasks/main.yml through include_vars after the platform guard; this
+# is not a user-facing knob.
+#
+# This host runs with APT Recommends and Suggests disabled (roles/base), so
+# the Recommend-only packages this boot path needs are listed explicitly:
+# cryptsetup, dmsetup, lvm2, systemd-cryptsetup and zstd. (dracut-core also
+# Recommends packages this plain NVMe/LUKS/LVM host does not need, such as
+# mdadm and kpartx; systemd itself is necessarily already present.)
+# tpm2-tools provides the tpm2 binary that dracut's 91tpm2-tss module checks
+# for, directly or through its library dependencies.
+tpm_unlock_packages:
+  - dracut
+  - dracut-core
+  - cryptsetup
+  - dmsetup
+  - lvm2
+  - systemd-cryptsetup
+  - tpm2-tools
+  - zstd
+
+# base owns the GRUB kernel command line. This role only reads it to assert
+# that rd.luks.uuid= and rd.lvm.vg= are present before the initramfs is built.
+tpm_unlock_grub_defaults_file: /etc/default/grub

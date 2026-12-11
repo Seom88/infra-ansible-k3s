@@ -1,0 +1,22 @@
+---
+# Debian's kernel hook (/etc/kernel/postinst.d/dracut) calls dracut with the
+# positional image and kernel arguments below. Use the same form so kernel
+# upgrades and this role produce equivalent images. Handlers carry distinct
+# names and share one namespaced topic, matching repo convention.
+- name: Regenerate the running kernel initramfs with dracut
+  ansible.builtin.command:  # noqa: command-instead-of-module
+    argv:
+      - /usr/bin/dracut
+      - --force
+      - "/boot/initrd.img-{{ ansible_facts['kernel'] }}"
+      - "{{ ansible_facts['kernel'] }}"
+  register: tpm_unlock_dracut_build
+  changed_when: true
+  when: not ansible_check_mode
+  listen: "tpm_unlock regenerate initramfs"
+
+- name: Record the running kernel initramfs regeneration for reporting
+  ansible.builtin.set_fact:
+    tpm_unlock_initrd_regenerated: true
+  when: not ansible_check_mode
+  listen: "tpm_unlock regenerate initramfs"

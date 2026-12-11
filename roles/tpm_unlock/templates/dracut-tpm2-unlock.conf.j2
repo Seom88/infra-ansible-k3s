@@ -1,0 +1,22 @@
+# Managed by Ansible -- roles/tpm_unlock/templates/dracut-tpm2-unlock.conf.j2
+#
+# The root volume must be unlocked by systemd-cryptsetup in the initramfs so
+# LVM can find the root volume group. These modules are explicit because
+# host-only mode does not always pull in the whole TPM2 stack on its own:
+#   crypt               - filters /etc/crypttab for the initramfs and adds dm-crypt
+#   systemd             - makes systemd-cryptsetup the early-boot unlock path
+#   systemd-cryptsetup  - installs the systemd-cryptsetup binary and generator
+#   tpm2-tss            - installs libtss2-*, the TPM2 token plugin, tpm2 and TPM modules
+#   lvm                 - activates the root logical volume
+#
+# Do not add install_items+=" /etc/crypttab " here. dracut's crypt module
+# writes a filtered /etc/crypttab into the initramfs (the root entry and any
+# entry marked x-initrd.attach). Installing the full host file would overwrite
+# that filtered copy and pull every encrypted data device into early boot.
+#
+# resume is omitted on purpose: this role does not manage hibernation, and a
+# stale resume= target must not make the initramfs wait for a non-root device.
+hostonly="yes"
+add_dracutmodules+=" crypt systemd systemd-cryptsetup tpm2-tss lvm "
+omit_dracutmodules+=" resume "
+compress="zstd"

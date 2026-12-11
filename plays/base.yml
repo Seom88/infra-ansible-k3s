@@ -14,3 +14,5 @@
 
   roles:
     - role: base
+    # Opt-in from host_vars; the role gates itself on tpm_unlock_enabled.
+    - role: tpm_unlock

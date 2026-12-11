@@ -1,0 +1,63 @@
+---
+# Opt in to TPM2 unlocking of the root LUKS2 volume through dracut and
+# systemd-cryptsetup. This role prepares the initramfs and crypttab, but it
+# never enrolls a token and never stores a passphrase: enrollment consumes a
+# LUKS2 keyslot and stays a manual operator step.
+tpm_unlock_enabled: false
+
+# Root LUKS2 block device. Only the root volume is in scope; the mnt-data
+# volume and the Longhorn PVC LUKS devices keep their own unlock paths.
+tpm_unlock_luks_device: ""
+
+# LUKS UUID of the root volume. It is used both as the crypttab source and as
+# the rd.luks.uuid=luks-<uuid> kernel parameter.
+tpm_unlock_luks_uuid: ""
+
+# Name systemd-cryptsetup gives the unlocked mapper device, and the first field
+# of the root line in /etc/crypttab.
+tpm_unlock_crypttab_name: ""
+
+# crypttab file. The role edits only the line whose first field matches
+# tpm_unlock_crypttab_name; every other encrypted volume is left byte-for-byte
+# untouched.
+tpm_unlock_crypttab_file: /etc/crypttab
+
+# Fourth crypttab field. x-initrd.attach makes dracut keep this entry in the
+# initramfs copy of /etc/crypttab, tpm2-device=auto discovers the TPM2 chip,
+# and headless=0 still allows the passphrase fallback if the token is missing
+# or does not unseal. token-timeout= (available since systemd 250) is left at
+# its 30s default: it only bounds how long systemd waits for the TPM device to
+# appear, and headless=0 already controls the interactive fallback.
+tpm_unlock_crypttab_options: "luks,discard,x-initrd.attach,tpm2-device=auto,headless=0"
+
+# LVM volume group that holds the root logical volume. rd.lvm.vg=<vg> makes
+# dracut activate only this group in the initramfs.
+tpm_unlock_lvm_vg: ""
+
+# PCRs the TPM2 token is bound to during enrollment. The value is only used in
+# the printed enrollment command; the PCR policy itself is stored in the LUKS2
+# JSON token metadata. 0+7 binds firmware and Secure Boot state.
+tpm_unlock_tpm2_pcrs: "0+7"
+
+# Optional override: fail even on the first run when no systemd-tpm2 token
+# exists yet. Normally leave it false — after enrollment the role records
+# the enrolled marker below automatically, and later runs fail on their own
+# if the token disappears, with no manual variable flip in inventory.
+tpm_unlock_require_token: false
+
+# Host-side enrollment record. Created by the role the first time it sees a
+# systemd-tpm2 token on the root volume; while it exists, a run that finds
+# no token fails. An intentional permanent rollback removes it (see the
+# runbook) or disables the role with tpm_unlock_enabled: false.
+tpm_unlock_enrolled_marker_file: /etc/tpm-unlock/token-enrolled
+
+# dracut drop-in location. Fragments are sourced in alphanumerical order and
+# plain assignments in earlier fragments can be overridden by later ones, so
+# the late numeric prefix keeps these settings authoritative for the boot
+# path. The initrd content assertion still catches a competing fragment.
+tpm_unlock_dracut_conf_dir: /etc/dracut.conf.d
+tpm_unlock_dracut_conf_file: 99-tpm2-unlock.conf
+
+# TPM2 resource-manager device checked before any change is made. crypttab's
+# tpm2-device=auto discovers the same device at boot.
+tpm_unlock_tpm_device: /dev/tpmrm0

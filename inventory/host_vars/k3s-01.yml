@@ -13,6 +13,26 @@ base_kernel_params:
     value: "0,low"
   - name: usbcore.quirks
     value: "0bda:9201:k"
+  # The root LUKS2 volume and its LVM group must be named explicitly so the
+  # initramfs activates only this boot path. Avoid unscoped rd.luks=1/rd.auto:
+  # they would also try the mnt-data volume and Longhorn PVC devices.
+  - name: rd.luks.uuid
+    value: "luks-9a4f6b4f-6163-4d09-91a6-72e9b444207d"
+  - name: rd.lvm.vg
+    value: "Aleph-vg"
+
+# TPM2 unlock of the root LUKS2 volume. The role prepares the initramfs and
+# crypttab; enrolling the TPM2 token is a manual operator step because it
+# consumes a LUKS2 keyslot. No passphrase or token secret lives in this repo.
+# No token switch to flip after enrollment: once a run sees the token it
+# records /etc/tpm-unlock/token-enrolled on the host, and later runs fail on
+# their own if the token disappears.
+tpm_unlock_enabled: true
+tpm_unlock_luks_device: /dev/nvme0n1p3
+tpm_unlock_luks_uuid: 9a4f6b4f-6163-4d09-91a6-72e9b444207d
+tpm_unlock_crypttab_name: nvme0n1p3_crypt
+tpm_unlock_lvm_vg: Aleph-vg
+tpm_unlock_tpm2_pcrs: "0+7"
 
 # Static LAN address on the physical uplink (role cilium, Debian ifupdown).
 # Cilium's datapath device is eno1 and k8sServiceHost is this address; the
@@ -26,6 +46,10 @@ cilium_uplink_dns:
 
 # Dedicated Longhorn SSD mount point on this host.
 longhorn_prereqs_data_path: /mnt/data
+# k3s must stop (kubelet terminates pods) before this mount is unmounted at
+# shutdown; see k3s_prereqs_shutdown_* in roles/k3s_prereqs/defaults/main.yml.
+k3s_prereqs_shutdown_mounts:
+  - /mnt/data
 
 # USB bridges to keep powered (vendor:product). Matched per pair by udev and the
 # usb-storage quirks drop-in.

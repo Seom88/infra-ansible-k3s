@@ -1,0 +1,559 @@
+---
+# TPM2 unlock of the root LUKS2 volume through dracut and systemd-cryptsetup.
+# The role is opt-in from inventory; it prepares the initramfs and the root
+# crypttab line, then reports the exact systemd-cryptenroll command. Token
+# enrollment stays a manual operator step so no secret ever enters the repo.
+- name: Configure TPM2 unlock of the root LUKS2 volume
+  when: tpm_unlock_enabled | bool
+  block:
+
+    # The assert runs before include_vars on purpose: an unsupported platform
+    # must fail with this message, not with a "vars file not found" error.
+    - name: Refuse to configure TPM2 root unlock on anything but Debian 13
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] == 'Debian'
+          - ansible_facts['distribution_major_version'] | int == 13
+        fail_msg: >-
+          roles/tpm_unlock is written for Debian 13 (trixie) only: its dracut
+          module names, package split and kernel hook are Debian-specific.
+          This host is {{ ansible_facts['distribution'] }}
+          {{ ansible_facts['distribution_version'] }}
+          (os_family={{ ansible_facts['os_family'] }}, major
+          {{ ansible_facts['distribution_major_version'] }}). Set
+          tpm_unlock_enabled: false for this host.
+        quiet: true
+
+    - name: Load the Debian-specific implementation settings
+      ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+
+    - name: Require the root LUKS identifier variables
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_luks_device | trim | length > 0
+          - tpm_unlock_luks_uuid | trim | length > 0
+          - tpm_unlock_crypttab_name | trim | length > 0
+          - tpm_unlock_lvm_vg | trim | length > 0
+          - tpm_unlock_tpm_device | trim | length > 0
+          - tpm_unlock_crypttab_options | trim | length > 0
+          - tpm_unlock_tpm2_pcrs | trim | length > 0
+        fail_msg: >-
+          tpm_unlock is enabled but one of tpm_unlock_luks_device,
+          tpm_unlock_luks_uuid, tpm_unlock_crypttab_name, tpm_unlock_lvm_vg,
+          tpm_unlock_tpm_device, tpm_unlock_crypttab_options or
+          tpm_unlock_tpm2_pcrs is empty. Set them in
+          inventory/host_vars/{{ inventory_hostname }}.yml.
+        quiet: true
+
+    # Reset on every run: the reboot-required report at the end must only fire
+    # when this run actually rebuilt the image, not from a stale fact left by
+    # an earlier inclusion of the role in the same play.
+    - name: Initialize the initrd regeneration report fact
+      ansible.builtin.set_fact:
+        tpm_unlock_initrd_regenerated: false
+
+    # The UUID and mapper name are interpolated into regexes below (luksDump
+    # search, crypttab grep/lineinfile). Validate their shapes up front so a
+    # value containing regex metacharacters cannot silently change matching.
+    - name: Require well-formed LUKS UUID and crypttab name
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_luks_uuid is search('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
+          - tpm_unlock_crypttab_name is search('^[A-Za-z0-9_-]+$')
+        fail_msg: >-
+          tpm_unlock_luks_uuid must be a canonical LUKS UUID and
+          tpm_unlock_crypttab_name a plain mapper name ([A-Za-z0-9_-]+):
+          both are used as regular expressions against luksDump and
+          {{ tpm_unlock_crypttab_file }}. Fix them in
+          inventory/host_vars/{{ inventory_hostname }}.yml.
+        quiet: true
+
+    - name: Look for the root LUKS device and the TPM2 resource manager
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - "{{ tpm_unlock_luks_device }}"
+        - "{{ tpm_unlock_tpm_device }}"
+      loop_control:
+        label: "{{ item }}"
+      register: tpm_unlock_device_probe
+
+    - name: Refuse to continue when a required device is missing
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_device_probe.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          Missing device(s):
+          {{ tpm_unlock_device_probe.results
+             | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
+          The root volume must be present and the TPM2 resource manager must be
+          exposed before the initramfs can be built around them.
+        quiet: true
+
+    - name: Refuse to continue when a required device has the wrong type
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_device_probe.results[0].stat.isblk
+          - tpm_unlock_device_probe.results[1].stat.ischr
+        fail_msg: >-
+          {{ tpm_unlock_luks_device }} must be a block device and
+          {{ tpm_unlock_tpm_device }} a character device. A regular file or
+          other node type at either path would pass an existence check but
+          cannot back the root volume or the TPM2 resource manager.
+        quiet: true
+
+    # cryptsetup is used by the read-only pre-flight probes below, before the
+    # package task runs. Fail here with an actionable message instead of a
+    # bare "command not found" further down.
+    - name: Look for the cryptsetup binary used by the pre-flight probes
+      ansible.builtin.stat:
+        path: /usr/sbin/cryptsetup
+      register: tpm_unlock_cryptsetup_probe
+
+    - name: Refuse to continue when cryptsetup is not installed yet
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_cryptsetup_probe.stat.exists
+          - tpm_unlock_cryptsetup_probe.stat.executable | default(false)
+        fail_msg: >-
+          /usr/sbin/cryptsetup is required for the read-only LUKS header
+          probes that run before the package task. Install the cryptsetup
+          package first, then re-run the playbook.
+        quiet: true
+
+    - name: Read the LUKS header of the root volume
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - /usr/sbin/cryptsetup
+          - luksDump
+          - "{{ tpm_unlock_luks_device }}"
+      register: tpm_unlock_luks_header
+      changed_when: false
+      check_mode: false
+
+    - name: Refuse to configure TPM2 unlock on a non-LUKS2 volume
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_luks_header.stdout is search('(?m)^Version:\s+2\s*$')
+        fail_msg: >-
+          {{ tpm_unlock_luks_device }} is not a LUKS2 volume: cryptsetup
+          luksDump did not report "Version: 2". systemd-cryptenroll stores
+          TPM2 metadata in the LUKS2 JSON token area, so this role cannot
+          prepare the boot path for a LUKS1 header.
+        quiet: true
+
+    - name: Require the configured LUKS UUID to match the root volume
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_luks_header.stdout is search('(?m)^UUID:\s+' ~ tpm_unlock_luks_uuid ~ '\s*$')
+        fail_msg: >-
+          {{ tpm_unlock_luks_device }} reports a LUKS UUID other than
+          {{ tpm_unlock_luks_uuid }}. A mismatch would leave the initramfs
+          looking for a volume that does not exist at boot; correct
+          tpm_unlock_luks_uuid before continuing.
+        quiet: true
+
+    - name: Count the root LUKS entry in crypttab
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - grep
+          - -cE
+          - "^{{ tpm_unlock_crypttab_name }}[[:space:]]"
+          - "{{ tpm_unlock_crypttab_file }}"
+      register: tpm_unlock_crypttab_count
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Refuse to edit a crypttab without exactly one root entry
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_crypttab_count.rc == 0
+          - tpm_unlock_crypttab_count.stdout | int == 1
+        fail_msg: >-
+          Expected exactly one line starting with
+          "{{ tpm_unlock_crypttab_name }}" in
+          {{ tpm_unlock_crypttab_file }}, found
+          {{ tpm_unlock_crypttab_count.stdout | default('0', true) | trim }}
+          (grep exit {{ tpm_unlock_crypttab_count.rc }}). The role edits only
+          that root line and refuses to guess among duplicates. Fix the root
+          entry or tpm_unlock_crypttab_name.
+        quiet: true
+
+    # Debian's dracut package Conflicts with initramfs-tools, while kdump-tools
+    # still needs mkinitramfs and initramfs.conf from initramfs-tools-core.
+    # Check both sides of that split before and after the package transaction.
+    - name: Check the initramfs-tools compatibility files kdump needs
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/sbin/mkinitramfs
+        - /etc/initramfs-tools/initramfs.conf
+      loop_control:
+        label: "{{ item }}"
+      register: tpm_unlock_initramfs_compat_before
+
+    - name: Refuse to replace initramfs-tools before kdump's files are present
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_initramfs_compat_before.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          Debian's dracut package Conflicts with initramfs-tools and removes
+          it, but kdump-tools still invokes /usr/sbin/mkinitramfs and reads
+          /etc/initramfs-tools/initramfs.conf from initramfs-tools-core.
+          Missing now:
+          {{ tpm_unlock_initramfs_compat_before.results
+             | rejectattr('stat.exists') | map(attribute='item') | join(', ') }}.
+          Install initramfs-tools-core (kdump-tools only Recommends it) before
+          enabling tpm_unlock, and never purge initramfs-tools-core.
+        quiet: true
+
+    # The GRUB check must happen before the first mutating task. It only needs
+    # the role vars and /etc/default/grub, so a missing rd.* parameter fails the
+    # run while dracut, crypttab and the initramfs are still untouched.
+    - name: Look for the GRUB defaults file
+      ansible.builtin.stat:
+        path: "{{ tpm_unlock_grub_defaults_file }}"
+      register: tpm_unlock_grub_defaults_probe
+
+    - name: Refuse to validate the kernel command line without GRUB defaults
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_grub_defaults_probe.stat.exists
+        fail_msg: >-
+          {{ tpm_unlock_grub_defaults_file }} does not exist. base owns the
+          kernel command line and is expected to have created it; install GRUB
+          tooling or set tpm_unlock_enabled: false.
+        quiet: true
+
+    - name: Read the GRUB defaults file
+      ansible.builtin.slurp:
+        src: "{{ tpm_unlock_grub_defaults_file }}"
+      register: tpm_unlock_grub_defaults_raw
+      check_mode: false
+
+    - name: Record the current GRUB kernel command line tokens
+      ansible.builtin.set_fact:
+        tpm_unlock_grub_cmdline_tokens: >-
+          {{ ((tpm_unlock_grub_defaults_raw.content | b64decode)
+              | regex_findall('^GRUB_CMDLINE_LINUX="([^"]*)"', multiline=True) | first
+             | default('', true) | split()) }}
+
+    - name: Require the root LUKS and LVM parameters on the GRUB command line
+      ansible.builtin.assert:
+        that:
+          - ('rd.luks.uuid=luks-' ~ tpm_unlock_luks_uuid) in tpm_unlock_grub_cmdline_tokens
+          - ('rd.lvm.vg=' ~ tpm_unlock_lvm_vg) in tpm_unlock_grub_cmdline_tokens
+        fail_msg: >-
+          {{ tpm_unlock_grub_defaults_file }} does not carry
+          rd.luks.uuid=luks-{{ tpm_unlock_luks_uuid }} and/or
+          rd.lvm.vg={{ tpm_unlock_lvm_vg }} in GRUB_CMDLINE_LINUX. Add them to
+          base_kernel_params in inventory/host_vars/{{ inventory_hostname }}.yml
+          and let the base role write GRUB; this role never edits GRUB directly.
+          Without those parameters the initramfs cannot find the root LUKS
+          volume and its LVM volume group.
+        quiet: true
+
+    - name: Install dracut and the TPM2/Cryptsetup userspace packages
+      ansible.builtin.package:
+        name: "{{ tpm_unlock_packages }}"
+        state: present
+      # A changed package set can replace the initramfs generator, so the
+      # handler must rebuild the image even if the files below already match.
+      notify: "tpm_unlock regenerate initramfs"
+
+    - name: Confirm initramfs-tools-core compatibility files survived dracut
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      loop:
+        - /usr/sbin/mkinitramfs
+        - /etc/initramfs-tools/initramfs.conf
+      loop_control:
+        label: "{{ item }}"
+      register: tpm_unlock_initramfs_compat_after
+
+    - name: Refuse to continue when dracut removal broke kdump's initramfs tools
+      ansible.builtin.assert:
+        that:
+          - tpm_unlock_initramfs_compat_after.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: >-
+          Installing dracut removed
+          {{ tpm_unlock_initramfs_compat_after.results
+             | rejectattr('stat.exists') | map(attribute='item') | join(', ') }},
+          which kdump-tools needs. Reinstall initramfs-tools-core and keep it
+          installed; dracut only Conflicts with the initramfs-tools wrapper,
+          not with initramfs-tools-core. Do not reboot in this state.
+        quiet: true
+
+    - name: Ensure the dracut drop-in directory exists
+      ansible.builtin.file:
+        path: "{{ tpm_unlock_dracut_conf_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy the dracut TPM2 unlock configuration
+      ansible.builtin.template:
+        src: dracut-tpm2-unlock.conf.j2
+        dest: "{{ tpm_unlock_dracut_conf_dir }}/{{ tpm_unlock_dracut_conf_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: "tpm_unlock regenerate initramfs"
+
+    # Only the root line is rewritten. mnt-data, the Longhorn PVC entries and
+    # anything else in crypttab keep their exact source, key file and options.
+    - name: Enable TPM2 unlock on the root crypttab line
+      ansible.builtin.lineinfile:
+        path: "{{ tpm_unlock_crypttab_file }}"
+        regexp: '^{{ tpm_unlock_crypttab_name }}\s'
+        line: >-
+          {{ tpm_unlock_crypttab_name }}
+          UUID={{ tpm_unlock_luks_uuid }} none {{ tpm_unlock_crypttab_options }}
+        state: present
+      notify: "tpm_unlock regenerate initramfs"
+
+    # The handler only runs when package, template or crypttab state changed.
+    # Flush before validation so lsinitrd inspects the image the next boot will
+    # actually use, not the previous one.
+    - name: Regenerate the initramfs before validating it
+      ansible.builtin.meta: flush_handlers
+
+    # initramfs-tools cannot be present once dracut owns the image, so on a
+    # fresh check-mode run there is no new image to inspect. A converged host
+    # is still validated on every normal run.
+    - name: Validate the contents of the running kernel initramfs
+      when: not ansible_check_mode
+      block:
+
+        - name: Record the initramfs entries this role requires
+          ansible.builtin.set_fact:
+            tpm_unlock_initrd_required_items:
+              - etc/crypttab
+              - systemd-cryptsetup
+              - libtss2-esys
+              - libcryptsetup-token-systemd-tpm2
+              - dm-crypt
+
+        # Reset on every run: a second tpm_unlock run in the same play must not
+        # inherit entries recorded by an earlier run.
+        - name: Initialize the missing initramfs entries
+          ansible.builtin.set_fact:
+            tpm_unlock_initrd_missing: []
+
+        - name: Look for the running kernel initramfs
+          ansible.builtin.stat:
+            path: "/boot/initrd.img-{{ ansible_facts['kernel'] }}"
+          register: tpm_unlock_initrd_probe
+
+        - name: List the contents of the running kernel initramfs
+          ansible.builtin.command:  # noqa: command-instead-of-module
+            argv:
+              - lsinitrd
+              - "/boot/initrd.img-{{ ansible_facts['kernel'] }}"
+          register: tpm_unlock_initrd_listing
+          changed_when: false
+          # A truncated/corrupt image from a previously failed dracut run must
+          # fall through to the recovery rebuild below, not abort the play
+          # here. The post-rebuild listing further down stays strict.
+          failed_when: false
+          check_mode: false
+          when: tpm_unlock_initrd_probe.stat.exists
+
+        - name: Record which required initramfs entries are missing
+          ansible.builtin.set_fact:
+            tpm_unlock_initrd_missing: >-
+              {{ tpm_unlock_initrd_missing
+                 + ([item] if item not in tpm_unlock_initrd_listing.stdout else []) }}
+          loop: "{{ tpm_unlock_initrd_required_items }}"
+          loop_control:
+            label: "{{ item }}"
+          when: tpm_unlock_initrd_probe.stat.exists
+
+        # LVM tooling is an OR-condition, so it cannot live in the flat
+        # required-items list. Record it as a fact so the recovery trigger
+        # below, the final assert and its message all share one definition.
+        - name: Record whether the current initramfs carries LVM tooling
+          ansible.builtin.set_fact:
+            tpm_unlock_initrd_lvm_present: >-
+              {{ 'usr/sbin/lvm' in (tpm_unlock_initrd_listing.stdout | default(''))
+                 or 'etc/lvm/lvm.conf' in (tpm_unlock_initrd_listing.stdout | default('')) }}
+
+        # Repair a partial state: an earlier run may have changed packages,
+        # crypttab or the dracut drop-in without ever rebuilding the image, or
+        # the image may be absent. Rebuild once here instead of on every
+        # converged run; changed_when is true because dracut always rewrites the
+        # image, and this whole block is skipped in check mode.
+        - name: Rebuild the running kernel initramfs when it is missing or incomplete
+          ansible.builtin.command:  # noqa: command-instead-of-module
+            argv:
+              - /usr/bin/dracut
+              - --force
+              - "/boot/initrd.img-{{ ansible_facts['kernel'] }}"
+              - "{{ ansible_facts['kernel'] }}"
+          register: tpm_unlock_initrd_recovery
+          changed_when: true
+          when: >-
+            not tpm_unlock_initrd_probe.stat.exists
+            or (tpm_unlock_initrd_listing.rc | default(0)) != 0
+            or tpm_unlock_initrd_missing | length > 0
+            or not (tpm_unlock_initrd_lvm_present | default(false) | bool)
+
+        - name: Record that the initramfs was regenerated during recovery
+          ansible.builtin.set_fact:
+            tpm_unlock_initrd_regenerated: true
+          when: tpm_unlock_initrd_recovery is changed
+
+        - name: List the contents of the rebuilt kernel initramfs
+          ansible.builtin.command:  # noqa: command-instead-of-module
+            argv:
+              - lsinitrd
+              - "/boot/initrd.img-{{ ansible_facts['kernel'] }}"
+          register: tpm_unlock_initrd_listing
+          changed_when: false
+          check_mode: false
+          when: tpm_unlock_initrd_recovery is changed
+
+        - name: Reset the missing initramfs entries before re-checking
+          ansible.builtin.set_fact:
+            tpm_unlock_initrd_missing: []
+          when: tpm_unlock_initrd_recovery is changed
+
+        - name: Record which required initramfs entries the rebuilt image lacks
+          ansible.builtin.set_fact:
+            tpm_unlock_initrd_missing: >-
+              {{ tpm_unlock_initrd_missing
+                 + ([item] if item not in tpm_unlock_initrd_listing.stdout else []) }}
+          loop: "{{ tpm_unlock_initrd_required_items }}"
+          loop_control:
+            label: "{{ item }}"
+          when: tpm_unlock_initrd_recovery is changed
+
+        - name: Record whether the rebuilt initramfs carries LVM tooling
+          ansible.builtin.set_fact:
+            tpm_unlock_initrd_lvm_present: >-
+              {{ 'usr/sbin/lvm' in (tpm_unlock_initrd_listing.stdout | default(''))
+                 or 'etc/lvm/lvm.conf' in (tpm_unlock_initrd_listing.stdout | default('')) }}
+          when: tpm_unlock_initrd_recovery is changed
+
+        - name: Fail when the initramfs cannot unlock the root volume through TPM2
+          ansible.builtin.assert:
+            that:
+              - tpm_unlock_initrd_missing | length == 0
+              - tpm_unlock_initrd_lvm_present | default(false) | bool
+            fail_msg: >-
+              /boot/initrd.img-{{ ansible_facts['kernel'] }} cannot provide
+              the TPM2 boot path. Missing entries:
+              {{ tpm_unlock_initrd_missing | default([]) | join(', ') | default('none', true) }}.
+              LVM tooling present:
+              {{ 'yes' if (tpm_unlock_initrd_lvm_present | default(false) | bool)
+                 else 'no (need usr/sbin/lvm or etc/lvm/lvm.conf)' }}.
+              The initramfs would not be able to unlock the root LUKS volume or
+              activate its LVM volume group in early boot. Inspect
+              /var/log/dracut.log and
+              {{ tpm_unlock_dracut_conf_dir }}/{{ tpm_unlock_dracut_conf_file }},
+              then re-run the playbook. Do not reboot until this assertion
+              passes.
+            quiet: true
+
+    - name: Read the LUKS2 token area of the root volume
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - /usr/sbin/cryptsetup
+          - luksDump
+          - "{{ tpm_unlock_luks_device }}"
+      register: tpm_unlock_luks_token_dump
+      changed_when: false
+      check_mode: false
+
+    # Enrollment state lives on the host, not in inventory: the role records
+    # it the first time it sees the token, so no manual variable flip is
+    # needed after the operator enrolls. A later run that finds the marker
+    # but no token fails instead of silently returning to the warning path.
+    - name: Look for the recorded enrollment marker
+      ansible.builtin.stat:
+        path: "{{ tpm_unlock_enrolled_marker_file }}"
+      register: tpm_unlock_enrolled_marker_probe
+      check_mode: false
+
+    - name: Record the TPM2 token state and the manual enrollment command
+      ansible.builtin.set_fact:
+        tpm_unlock_token_present: >-
+          {{ 'systemd-tpm2' in tpm_unlock_luks_token_dump.stdout }}
+        tpm_unlock_enroll_command: >-
+          systemd-cryptenroll --tpm2-device=auto
+          --tpm2-pcrs={{ tpm_unlock_tpm2_pcrs }} {{ tpm_unlock_luks_device }}
+
+    - name: Ensure the enrollment marker directory exists
+      ansible.builtin.file:
+        path: "{{ tpm_unlock_enrolled_marker_file | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: tpm_unlock_token_present | bool
+
+    - name: Record that the root volume carries a TPM2 token
+      ansible.builtin.copy:
+        dest: "{{ tpm_unlock_enrolled_marker_file }}"
+        content: |
+          token=systemd-tpm2
+          luks_device={{ tpm_unlock_luks_device }}
+          luks_uuid={{ tpm_unlock_luks_uuid }}
+          tpm2_pcrs={{ tpm_unlock_tpm2_pcrs }}
+        owner: root
+        group: root
+        mode: "0644"
+      when: tpm_unlock_token_present | bool
+
+    - name: Fail when the root volume has no TPM2 token but one is expected
+      ansible.builtin.fail:
+        msg: >-
+          {{ tpm_unlock_luks_device }} has no systemd-tpm2 token, but one is
+          expected (tpm_unlock_require_token is true and/or the enrollment
+          marker {{ tpm_unlock_enrolled_marker_file }} exists from an earlier
+          enrolled run). Enroll it once, as root, while the root volume is
+          unlocked:
+          {{ tpm_unlock_enroll_command }}.
+          Use --wipe-slot=tpm2 to replace an existing TPM2 enrollment, then
+          re-run the playbook. Enrollment must happen before the next reboot.
+          If TPM2 unlock was rolled back on purpose, follow the runbook
+          rollback (which removes the marker) or set tpm_unlock_enabled:
+          false for this host.
+      when:
+        - not tpm_unlock_token_present | bool
+        - tpm_unlock_require_token | bool or tpm_unlock_enrolled_marker_probe.stat.exists
+
+    - name: Report the manual TPM2 enrollment command
+      ansible.builtin.debug:
+        msg:
+          - >-
+            {{ tpm_unlock_luks_device }} has no systemd-tpm2 token yet.
+            The initramfs and crypttab are ready, but TPM2 unlock stays off
+            until the token is enrolled.
+          - "Run this once, as root, while the root volume is unlocked:"
+          - "{{ tpm_unlock_enroll_command }}"
+          - >-
+            This creates a new LUKS2 keyslot bound to PCRs
+            {{ tpm_unlock_tpm2_pcrs }} and keeps the existing passphrase
+            keyslot as recovery. To replace an existing TPM2 enrollment, add
+            --wipe-slot=tpm2 to the same command.
+          - >-
+            Enroll before the next reboot. With headless=0 systemd-cryptsetup
+            falls back to the passphrase prompt when no token can unlock the
+            volume, so a reboot without enrollment is recoverable but not
+            unattended.
+      when:
+        - not tpm_unlock_token_present | bool
+        - not tpm_unlock_require_token | bool
+        - not tpm_unlock_enrolled_marker_probe.stat.exists
+
+    - name: Report that a reboot is required to use the new initramfs
+      ansible.builtin.debug:
+        msg: >-
+          The initramfs for {{ ansible_facts['kernel'] }} was regenerated with
+          dracut. The running system still uses the previous image, so reboot
+          to boot through the new one. Enroll the TPM2 token first if the run
+          above printed the enrollment command.
+      when: tpm_unlock_initrd_regenerated | default(false)

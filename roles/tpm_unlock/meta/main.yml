@@ -1,0 +1,28 @@
+galaxy_info:
+  role_name: tpm_unlock
+  namespace: infra_k3s
+  author: infra-k3s
+  description: >-
+    Opt-in TPM2 unlock for the root LUKS2 volume on Debian 13: installs dracut
+    and the TPM2 userspace, writes a dracut drop-in that pulls the crypt,
+    systemd-cryptsetup, tpm2-tss and lvm modules into the initramfs, scopes the
+    root crypttab line and validates that GRUB carries the rd.luks.uuid= and
+    rd.lvm.vg= parameters. It never enrolls the TPM2 token or stores any
+    passphrase; it prints the exact systemd-cryptenroll command for the
+    operator.
+  license: MIT
+  min_ansible_version: "2.19"
+  platforms:
+    - name: Debian
+      versions:
+        - "all"  # Debian 13 (trixie); galaxy schema predates 13
+  galaxy_tags:
+    - debian
+    - trixie
+    - tpm2
+    - luks
+    - dracut
+    - cryptsetup
+    - initramfs
+
+dependencies: []
