@@ -10,3 +10,8 @@
     cmd: journalctl --flush
   changed_when: false
   listen: base journald changed
+
+- name: Reload systemd unit configuration
+  ansible.builtin.systemd:
+    daemon_reload: true
+  listen: base systemd unit changed

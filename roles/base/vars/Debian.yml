@@ -45,6 +45,33 @@ base_kdump_status_command: kdump-config show
 # no action at all. The role flips it to 1; the variable is absent on EL,
 # where /etc/kdump.conf has no such switch.
 base_kdump_use_kdump: 1
+# Debian's stock kdump-tools.service orders itself After=networking.service
+# and Before=basic.target. With firewalld (After=basic.target via default
+# dependencies, Before=network-pre.target) and networking.service
+# (After=network-pre.target) that closes an ordering cycle: networking ->
+# kdump -> basic -> firewalld -> network-pre -> networking. systemd breaks
+# the cycle by deleting the networking start job, so eno1 never comes up at
+# boot. After=/Before= are additive-only (an empty assignment does not reset
+# them), so the role installs a full override unit in /etc/systemd/system
+# that differs from the stock unit only by dropping the network ordering:
+# kdump writes only the local /var/crash directory and never needs the
+# network. Absent on EL, whose kdump unit has no such ordering. Trade-off:
+# the override masks future packaging changes to the stock unit until this
+# role is updated, which is acceptable for a unit this stable.
+base_kdump_service_override_path: /etc/systemd/system/kdump-tools.service
+# Debian only: kdump-tools ships /etc/default/grub.d/kdump-tools.cfg, a
+# conffile appending "crashkernel=512M-:192M" (range form:
+# crashkernel=range1:size1) to GRUB_CMDLINE_LINUX_DEFAULT, i.e. AFTER the
+# managed GRUB_CMDLINE_LINUX crashkernel params from base_kernel_params.
+# With a range form present the kernel ignores ,high and tries its default
+# 256MiB low allocation, which fails on this node ("cannot allocate
+# crashkernel low memory (size:0x10000000)" in dmesg), leaving
+# kexec_crash_size=0 and kdump unable to load a capture kernel. The role
+# removes the fragment so base_kernel_params (crashkernel=512M,high /
+# 0,low) is the only reservation. If a kdump-tools package upgrade restores
+# the conffile, the next role run removes it again; the postinst itself
+# only runs update-grub and never rewrites the fragment.
+base_kdump_grub_fragment: /etc/default/grub.d/kdump-tools.cfg
 # No auto_reset_crashkernel equivalent: the variable is intentionally absent,
 # so the role skips the EL-only lineinfile task. base_kernel_params remains the
 # authoritative crashkernel= reservation.

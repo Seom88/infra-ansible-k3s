@@ -554,6 +554,77 @@
             state: present
           when: base_kdump_use_kdump is defined
 
+        # Debian only: break the stock kdump-tools.service ordering cycle
+        # (networking -> kdump -> basic.target -> firewalld -> network-pre ->
+        # networking) that makes systemd delete the networking start job at
+        # boot. After=/Before= are additive-only, so an empty assignment in a
+        # drop-in cannot remove the stock After=networking.service; this
+        # installs a full override unit identical to Debian's except for the
+        # network ordering. See vars/Debian.yml.
+        - name: Override the kdump service without the network ordering
+          ansible.builtin.copy:
+            dest: "{{ base_kdump_service_override_path }}"
+            owner: root
+            group: root
+            mode: "0644"
+            content: |
+              # Managed by Ansible (roles/base) -- Debian kdump-tools ordering fix.
+              # Identical to /usr/lib/systemd/system/kdump-tools.service except
+              # that After=networking.service is dropped: with firewalld and
+              # network-pre.target it forms an ordering cycle (networking ->
+              # kdump -> basic.target -> firewalld -> network-pre.target ->
+              # networking), and systemd breaks the cycle by deleting the
+              # networking start job. kdump writes only the local /var/crash
+              # directory, so it must not order against the network at all.
+              [Unit]
+              Description=Kernel crash dump capture service
+              DefaultDependencies=no
+              After=local-fs.target
+              Before=basic.target
+
+              [Service]
+              Type=oneshot
+              StandardOutput=journal+console
+              EnvironmentFile=/etc/default/kdump-tools
+              ExecStartPre=-/usr/share/kdump-tools/kdump_mem_estimator
+              ExecStart=/etc/init.d/kdump-tools start
+              ExecStop=/etc/init.d/kdump-tools stop
+              RemainAfterExit=yes
+
+              [Install]
+              WantedBy=basic.target
+          notify: base systemd unit changed
+          when: base_kdump_service_override_path is defined
+
+        - name: Apply the kdump service override before enabling it
+          ansible.builtin.meta: flush_handlers
+          when: base_kdump_service_override_path is defined
+
+        # Debian only: see vars/Debian.yml. The shipped fragment appends a
+        # competing range-form crashkernel= to GRUB_CMDLINE_LINUX_DEFAULT
+        # that defeats the managed reservation (the running kernel ends up
+        # with kexec_crash_size=0 and kdump cannot load). Remove it and
+        # regenerate GRUB so the managed base_kernel_params are the only
+        # crashkernel reservation on the command line.
+        - name: Remove the kdump GRUB fragment that overrides the managed crashkernel
+          ansible.builtin.file:
+            path: "{{ base_kdump_grub_fragment }}"
+            state: absent
+          register: base_kdump_grub_fragment_removal
+          when: base_kdump_grub_fragment is defined
+
+        - name: Regenerate GRUB configuration after removing the kdump fragment
+          ansible.builtin.command:
+            cmd: >-
+              {{ base_grub_mkconfig_command }}{{
+              (' ' ~ base_grub_mkconfig_bls_args)
+              if (base_grub_bls_enabled and base_grub_mkconfig_bls_args | length > 0)
+              else '' }}
+          changed_when: true
+          when:
+            - base_kdump_grub_fragment is defined
+            - base_kdump_grub_fragment_removal is changed
+
         - name: Read the crash memory the running kernel reserved
           ansible.builtin.slurp:
             src: "{{ base_kdump_crash_size_file }}"
