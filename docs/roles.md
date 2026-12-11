@@ -210,6 +210,14 @@ manager and `open-iscsi`'s `iscsid` unit.
   (as `cilium`/`argocd` do for `values/`), never `playbook_dir` — the latter
   breaks when plays move under `plays/`. `group_vars` lives next to the
   inventory (`inventory/group_vars/`), not at the repo root.
+- **Module before command:** check for an Ansible module before reaching for
+  `command`/`shell` (`stat`/`slurp`/`package`/`systemd`/`template`/`lineinfile`
+  over shell one-liners — e.g. probing a binary's existence by path with `stat`,
+  never with the shell builtin `command -v`, which does not exist outside a
+  shell). `command` stays for operations with no module equivalent (CLI-only
+  tools: `tailscale`, `virsh`, `semanage`, `helm`, `modinfo`, `findmnt`,
+  `systemd-analyze`, `update-grub`/`grub2-mkconfig`) and is marked
+  `# noqa: command-instead-of-module` there.
 - **Fail-loud:** missing prerequisites `assert` with an actionable message
   (what's missing, what to run, whether a reboot is needed) instead of continuing.
 - **Honest `changed_when`:** re-runs report `ok`, not `changed` — enforced with the
