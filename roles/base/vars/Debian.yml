@@ -17,6 +17,11 @@ base_packages:
   - git
   - firewalld
   - python3-firewall
+  # PyYAML for the target interpreter: remote modules such as
+  # community.general.helm_repository and kubernetes.core.* import yaml.
+  # EL masked this because EL's python3-firewall depends on PyYAML; Debian's
+  # does not, so trixie hosts had no yaml module (migration doc §13).
+  - python3-yaml
   - chrony
   - iptables
   - kmod

@@ -1,0 +1,13 @@
+# Managed by Ansible (role cilium): static address for the physical uplink
+# Cilium's datapath is pinned to (devices in values/cilium). Debian ifupdown
+# convention is one file per interface under interfaces.d/, with the main
+# /etc/network/interfaces only sourcing the directory (Debian Wiki:
+# NetworkConfiguration). The role removes the installer DHCP stanza for
+# this interface from the main file so the two definitions do not compete.
+auto {{ cilium_uplink_interface }}
+iface {{ cilium_uplink_interface }} inet static
+    address {{ cilium_uplink_address }}
+    gateway {{ cilium_uplink_gateway }}
+{% if cilium_uplink_dns | length > 0 %}
+    dns-nameservers {{ cilium_uplink_dns | join(' ') }}
+{% endif %}

@@ -19,22 +19,27 @@
       Set rustfs_ts_authkey, rustfs_access_key and rustfs_secret_key in the
       encrypted inventory/group_vars/nas/vault.yml before enabling RustFS.
 
-- name: Verify that the RustFS data path is on a dedicated filesystem
+# The data path must sit on xfs/ext4 (the filesystems RustFS single-volume
+# layouts are operated on here), but NOT necessarily on a dedicated mount:
+# requiring a separate /home was an AlmaLinux-era constraint (small root LV,
+# /home on its own SSD). The Debian install this role targets now keeps
+# /home on the single large root LV on purpose, so TARGET == '/' is fine.
+- name: Verify the RustFS data path filesystem type
   ansible.builtin.command:
     cmd: findmnt -rn -T {{ rustfs_data_root | dirname }} -o FSTYPE,TARGET
   register: rustfs_data_mount
   changed_when: false
 
-- name: Refuse to start RustFS on the host root filesystem
+- name: Refuse to start RustFS on an unsupported filesystem type
   ansible.builtin.assert:
     that:
       - rustfs_data_mount.stdout.split() | length == 2
       - rustfs_data_mount.stdout.split()[0] in ['xfs', 'ext4']
-      - rustfs_data_mount.stdout.split()[1] != '/'
     fail_msg: >-
-      {{ rustfs_data_root }} is not on a dedicated xfs/ext4 filesystem
+      {{ rustfs_data_root }} is not on an xfs/ext4 filesystem
       (detected: {{ rustfs_data_mount.stdout | trim }}). Refusing to start
-      RustFS so it cannot silently write into the host root filesystem.
+      RustFS on an unsupported filesystem type. Living on the host root
+      filesystem is acceptable; a dedicated mount is not required.
 
 - name: Check that the existing Tailscale Serve configuration is present
   ansible.builtin.stat:

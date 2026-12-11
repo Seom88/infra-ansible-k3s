@@ -1,3 +1,76 @@
+# Static uplink address on the physical interface (Debian/ifupdown only).
+# Why this role owns it: Cilium must pin its datapath to the real uplink —
+# left to auto-detect it also attaches to tailscale0 and clamps every pod
+# MTU to 1280 (Tailscale Kubernetes compatibility docs recommend an explicit
+# devices pin for exactly this reason) — and k8sServiceHost is this
+# interface's LAN address, so both need one stable physical interface with
+# a stable address. Debian's installer default is DHCP on that interface.
+#
+# Application is deliberately hot (ip addr add + ip route replace), never
+# ifdown/ifup: cycling the link drops every session carried by it, SSH over
+# Tailscale included, since tailscaled rides the same NIC. The interfaces.d
+# file persists the address for the next boot; the installer's DHCP stanza
+# in the main file is removed first so ifupdown sees one definition.
+# Refs: Debian Wiki NetworkConfiguration; Tailscale Cilium compatibility.
+- name: Configure the static uplink address for the Cilium datapath (Debian ifupdown)
+  when:
+    - cilium_uplink_enabled | bool
+    - ansible_facts['os_family'] == 'Debian'
+  block:
+    - name: Refuse a static uplink without its addressing values
+      ansible.builtin.assert:
+        that:
+          - cilium_uplink_interface | length > 0
+          - cilium_uplink_address | length > 0
+          - cilium_uplink_gateway | length > 0
+        fail_msg: >-
+          cilium_uplink_enabled is true but cilium_uplink_interface,
+          cilium_uplink_address or cilium_uplink_gateway is empty in
+          host_vars. Set all three or set cilium_uplink_enabled: false.
+        quiet: true
+
+    - name: Remove the installer DHCP stanza for the uplink from the main interfaces file
+      ansible.builtin.lineinfile:
+        path: "{{ cilium_network_main_file }}"
+        regexp: '^iface {{ cilium_uplink_interface }} inet dhcp'
+        state: absent
+        backup: true
+
+    - name: Write the per-interface ifupdown configuration
+      ansible.builtin.template:
+        src: interfaces-uplink.j2
+        dest: "{{ cilium_network_interfaces_d_path }}/{{ cilium_uplink_interface }}"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      register: cilium_uplink_file
+
+    - name: Check whether the uplink already carries the static address
+      ansible.builtin.command:
+        cmd: "ip -4 addr show dev {{ cilium_uplink_interface }}"
+      register: cilium_uplink_probe
+      changed_when: false
+      check_mode: false
+
+    - name: Add the static address to the uplink without cycling the link
+      ansible.builtin.command:
+        cmd: >-
+          ip addr add {{ cilium_uplink_address }}
+          dev {{ cilium_uplink_interface }}
+      when: cilium_uplink_address.split('/')[0] not in cilium_uplink_probe.stdout
+      changed_when: true
+
+    - name: Point the default route at the uplink gateway
+      ansible.builtin.command:
+        cmd: >-
+          ip route replace default via {{ cilium_uplink_gateway }}
+          dev {{ cilium_uplink_interface }}
+      when: >-
+        cilium_uplink_file is changed
+        or cilium_uplink_address.split('/')[0] not in cilium_uplink_probe.stdout
+      changed_when: true
+
 # https://github.com/cilium/cilium/issues/47591 (vpn + cilium)
 - name: Accept local-source packets on Cilium lxc interfaces (Tailscale src_valid_mark vs Cilium L7 proxy)
   ansible.builtin.copy:
@@ -12,10 +85,16 @@
 
 # A handler would defer this until the end of the play, but the sysctl must
 # be active before the Cilium Helm install runs later in this same play.
+# Absolute libexec path: the bare name only worked on AlmaLinux (found via
+# /usr/sbin in PATH); Debian trixie ships the binary solely at
+# /usr/lib/systemd/systemd-sysctl (systemd-sysctl.service ExecStart, man
+# systemd-sysctl.service(8)), which is not in PATH.
+# Always run (idempotent, cheap) so a failed apply is retried on re-run
+# instead of skipped once the copy task reports ok; changed state still
+# follows the file task.
 - name: Apply the accept_local sysctl now
-  ansible.builtin.command: systemd-sysctl
-  changed_when: true
-  when: cilium_accept_local_sysctl is changed  # noqa no-handler
+  ansible.builtin.command: /usr/lib/systemd/systemd-sysctl
+  changed_when: cilium_accept_local_sysctl is changed
 
 - name: Check whether the Helm CLI this role drives is on the node
   ansible.builtin.command:

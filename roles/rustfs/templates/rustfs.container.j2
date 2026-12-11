@@ -7,6 +7,7 @@ After=rustfs-ts.service
 ContainerName=rustfs
 Image={{ rustfs_image }}
 Pod=rustfs.pod
+HostName=rustfs
 EnvironmentFile={{ rustfs_secret_dir }}/rustfs.env
 Volume={{ rustfs_data_root }}/data:/data
 HealthCmd=CMD-SHELL curl -f http://localhost:9000/health && curl -f http://localhost:9001/rustfs/console/health

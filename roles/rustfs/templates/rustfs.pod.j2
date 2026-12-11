@@ -3,7 +3,9 @@ Description=RustFS and Tailscale Podman pod
 
 [Pod]
 PodName=rustfs
-HostName=rustfs
+# No HostName here: podman 5.4 (Debian 13) rejects it in [Pod] with
+# "unsupported key 'HostName'" and the generator emits no rustfs-pod.service.
+# The hostname is set per container instead (HostName= in .container files).
 PublishPort={{ rustfs_tailscale_udp_port }}:{{ rustfs_tailscale_udp_port }}/udp
 
 [Install]

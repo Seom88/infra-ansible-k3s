@@ -9,6 +9,9 @@ collections:
   - name: kubernetes.core
     version: ">=5.0.0"
 
+  # NOTE: ansible.utils filters (e.g. ipwrap, used by the k3s collection
+  # on the controller) need the Python library `netaddr` on the CONTROL
+  # node. Arch: sudo pacman -S python-netaddr (pip is PEP 668 blocked).
   - name: ansible.utils
     version: ">=2.0.0"
 

@@ -38,6 +38,7 @@ base_firewall_tailscale_ports:
 base_firewall_trusted_interfaces:
   - tailscale0
 
+
 # Tailscale subnet router: advertise the node LAN so the tailnet can reach it.
 # Advertising only *publishes* the route — it carries traffic only once it is
 # approved in the Tailscale admin console (or allowed by an `autoApprovers`

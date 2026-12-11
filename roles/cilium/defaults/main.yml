@@ -20,3 +20,17 @@ cilium_history_max: 10
 # Cilium does NOT install gateway.networking.k8s.io CRDs; install them before helm.
 cilium_gateway_api_version: "v1.6.3"
 cilium_gateway_api_channel: standard
+
+# Static uplink address (Debian/ifupdown only). Cilium pins its datapath to
+# the physical interface (values/cilium: devices) and k8sServiceHost is that
+# interface's LAN address, so the address must be stable across reboots —
+# the installer DHCP default is not acceptable. Node-specific values live
+# in inventory host_vars. On RedHat the interface is NetworkManager-managed
+# and the uplink block is skipped.
+cilium_uplink_enabled: false
+cilium_uplink_interface: ""
+cilium_uplink_address: ""  # CIDR notation, e.g. "192.168.2.201/24"
+cilium_uplink_gateway: ""
+cilium_uplink_dns: []
+cilium_network_main_file: /etc/network/interfaces
+cilium_network_interfaces_d_path: /etc/network/interfaces.d

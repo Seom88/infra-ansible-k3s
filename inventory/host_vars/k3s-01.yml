@@ -14,6 +14,16 @@ base_kernel_params:
   - name: usbcore.quirks
     value: "0bda:9201:k"
 
+# Static LAN address on the physical uplink (role cilium, Debian ifupdown).
+# Cilium's datapath device is eno1 and k8sServiceHost is this address; the
+# installer default (DHCP on eno1) would move both on every lease change.
+cilium_uplink_enabled: true
+cilium_uplink_interface: "eno1"
+cilium_uplink_address: "192.168.2.201/24"
+cilium_uplink_gateway: "192.168.2.1"
+cilium_uplink_dns:
+  - "1.1.1.1"
+
 # Dedicated Longhorn SSD mount point on this host.
 longhorn_prereqs_data_path: /mnt/data
 

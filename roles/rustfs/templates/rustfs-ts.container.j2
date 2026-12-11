@@ -7,6 +7,7 @@ After=rustfs-pod.service
 ContainerName=rustfs-ts
 Image={{ rustfs_tailscale_image }}
 Pod=rustfs.pod
+HostName=rustfs
 EnvironmentFile={{ rustfs_secret_dir }}/rustfs-tailscale.env
 Volume={{ rustfs_data_root }}/ts-state:/var/lib/tailscale:Z
 Volume={{ rustfs_data_root }}/config:/config:ro,Z

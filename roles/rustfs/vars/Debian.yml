@@ -10,6 +10,10 @@
 # Recommends globally, so both are listed explicitly; without them a Quadlet
 # pod has no working network backend. Quadlet is built into podman 5.x on
 # trixie.
+#
+# There is NO `containers-common` package in trixie (podman Depends on
+# golang-github-containers-common instead, pulled in automatically). Listing
+# it fails the whole install with "No package matching 'containers-common'".
 rustfs_packages:
   - podman
   - netavark
@@ -17,4 +21,7 @@ rustfs_packages:
   - nftables
   - crun
   - conmon
-  - containers-common
+  # catatonit is only a Recommends of podman, but `podman pod create` needs
+  # the binary to build the local pause image; without it Quadlet pods fail
+  # with 'finding pause binary: "catatonit": executable file not found'.
+  - catatonit

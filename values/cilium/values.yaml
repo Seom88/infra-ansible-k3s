@@ -21,11 +21,13 @@ kubeProxyReplacement: true
 # retransmits -- the ~450ms TLS handshake on every tailscale Ingress.
 # Pinning MTU alone does NOT help: Cilium clamps it back down to the datapath
 # device MTU (verified: mtu=1500 in the configmap, cilium_vxlan still 1280).
-# Restrict the datapath to the real uplink instead. bridge0 is the top-level
+# Restrict the datapath to the real uplink instead. eno1 is the top-level
 # device carrying the default route (192.168.2.1, src 192.168.2.201) and
-# k8sServiceHost; eno1 is enslaved to it and has no address of its own.
+# k8sServiceHost. On Debian the base role assigns the static LAN address
+# directly to eno1 via ifupdown (no bridge, no NetworkManager); the old
+# AlmaLinux/NM bridge0 setup only existed to give eno1's address to a bridge.
 # Refs: cilium#34314, tailscale#12393, tailscale#18565
-devices: "bridge0"
+devices: "eno1"
 
 socketLB:
   enabled: true

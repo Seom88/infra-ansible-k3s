@@ -22,6 +22,24 @@
     - name: Collect the service facts k3s_server reads when joining a cluster
       ansible.builtin.service_facts:
 
+    # k3s_server only downloads k3s-install.sh when k3s is missing or older
+    # than k3s_version, but its run task executes the script unconditionally.
+    # After a pre-seeded install (e.g. INSTALL_K3S_SKIP_START for a
+    # cluster-reset restore) the file can be absent and the run fails.
+    - name: Check for the K3s install script the collection runs
+      ansible.builtin.stat:
+        path: /usr/local/bin/k3s-install.sh
+      register: k3s_install_script
+
+    - name: Download the K3s install script if missing
+      ansible.builtin.get_url:
+        url: https://get.k3s.io/
+        dest: /usr/local/bin/k3s-install.sh
+        owner: root
+        group: root
+        mode: "0755"
+      when: not k3s_install_script.stat.exists
+
   roles:
     - role: k3s.orchestration.k3s_server
 

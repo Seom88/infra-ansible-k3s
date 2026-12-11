@@ -17,7 +17,13 @@ ansible-playbook site.yml
 
 Supported first-run targets are AlmaLinux 9/10 and Debian 13 (trixie). On Debian,
 use the netinst image, create the `ansible` user with sudo and `python3`, and give
-`/mnt/data` (Longhorn) and `/home` (RustFS) their own ext4/xfs filesystems. The
+`/mnt/data` (Longhorn) its own ext4/xfs filesystem. `/home` may live on the root
+filesystem on Debian — the RustFS role only asserts xfs/ext4 (the old
+dedicated-filesystem requirement was an AlmaLinux-era limitation, removed
+2026-12-10). If an interim `/home` bind mount was used during migration, revert it
+with the procedure under [Common failures](#common-failures) before rebooting.
+Full AlmaLinux→Debian migration (backup planning → directory restore → Ansible):
+[`migration-almalinux-debian.md`](migration-almalinux-debian.md). The
 `base` role writes the no-recommends APT policy itself; do not pre-install it by
 hand unless you are debugging that task.
 
@@ -130,6 +136,55 @@ The module is missing **for this kernel** (`modinfo` finds nothing and it is not
 `kernel-modules-extra`; Debian ships the modules in `linux-image`) and re-run. If it
 appears in `modules.builtin`, it is built-in — no reboot needed; the roles distinguish
 these cases.
+
+### Reverting an interim `/home` bind mount: `umount: target is busy`
+
+During a migration an interim bind mount (`/srv/home` → `/home`) may exist only to
+satisfy an old layout assumption. Reverting it looks trivial and is not:
+
+- **Never delete files under `/home` while it is — or may still be — bind-mounted.**
+  Paths resolve through the bind, so `rm -rf /home/alpha` deletes the *live* content
+  in `/srv/home`, not the stale copy underneath. This exact mistake happened during
+  the 2026-12-10 AlmaLinux→Debian migration (recovered from a pre-bind copy kept in
+  `/root/home-tmp/`; the loss window was limited to files written while bound).
+- Console and terminal shells hold the mount busy via their cwd. Find them first:
+
+  ```bash
+  sudo ls -l /proc/[0-9]*/cwd | grep /home
+  ps -o pid,ppid,user,tty,lstart,cmd -p <pid>
+  ```
+
+- Safe sequence (verify each step before the next):
+
+  ```bash
+  sudo umount --lazy /home        # detach even with shells inside; they keep a
+                                   # detached copy until they exit — do not work in them
+  findmnt -T /home -o TARGET,SOURCE,FSTYPE   # must show the root filesystem
+  mount | grep srv/home           # must be empty before copying anything
+  sudo cp -a /srv/home/. /home/   # merge only; no deletions
+  sudo kill <stale-shell-pid>     # only after ps confirms it is an idle leftover
+  ssh <user>@<host> 'pwd; ls ~'   # fresh login lands in the real home
+  ```
+
+- Remove the bind line from `/etc/fstab` **before** any reboot, and keep the backup
+  copy (`/root/home-tmp/`, `/srv/home/`) until the operator confirms deletion.
+
+### Changing the network over SSH (Debian ifupdown): never cycle the only link remotely
+
+LAN and Tailscale management traffic ride the same NIC. Running
+`ifdown eno1`/`ifup bridge0` over SSH drops the link mid-change and leaves the host
+unreachable until someone fixes it at the console — this happened on 2026-12-10
+during the migration (hand-built `bridge0` over SSH; reverted from console).
+
+Rules:
+
+- Edit files and validate first: `ifquery eno1`, `ifup --no-act eno1`.
+- Apply **hot only** over SSH (`ip addr add`, `ip route replace default`) — exactly
+  what the `cilium` role does for `cilium_uplink_*`
+  (`/etc/network/interfaces.d/<iface>`, installer DHCP stanza removed from the main
+  file). Never `ifdown`/`ifup`/`ip link del` remotely.
+- Full link cycling, when unavoidable, is a **console-only** operation with the
+  rollback file (previous `/etc/network/interfaces*`) at hand.
 
 ### Cilium preflight: `helm` or kubeconfig missing
 
