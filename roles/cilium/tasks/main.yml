@@ -36,6 +36,10 @@
         state: absent
         backup: true
 
+    # backup stays false here on purpose: Ansible would drop its timestamped
+    # backup in this same directory, and ifupdown globs interfaces.d/*, so the
+    # backup's duplicate stanza would bring the uplink up twice and fail
+    # networking.service at boot with "Address already assigned".
     - name: Write the per-interface ifupdown configuration
       ansible.builtin.template:
         src: interfaces-uplink.j2
@@ -43,7 +47,7 @@
         owner: root
         group: root
         mode: "0644"
-        backup: true
+        backup: false
       register: cilium_uplink_file
 
     - name: Check whether the uplink already carries the static address
