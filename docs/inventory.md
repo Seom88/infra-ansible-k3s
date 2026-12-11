@@ -18,6 +18,7 @@ There are no per-environment inventories yet.
 | `managed_nodes` | Parent of `k3s_cluster` + `nas` | Preflight platform check and the `base` play |
 | `hypervisors` | Hosts with a virtualization console (`k3s-01` today) | `cockpit`, `usb_autosuspend` |
 | `nas` | Hosts that store data / run RustFS (`k3s-01` today) | `rustfs` |
+| `desktop` | Hosts with the GNOME TV desktop (`k3s-01` today) | `desktop` |
 
 `api_endpoint` is derived in `hosts.yml` from the first host in `server`, so adding a
 second server does not require editing it by hand.
@@ -33,7 +34,7 @@ role defaults  <  group_vars  <  host_vars  <  extra-vars
 
 - **Role defaults** (`roles/<role>/defaults/main.yml`) are the public API. They are
   safe to override and must work on their own.
-- **`group_vars`** is site/cluster policy shared by a group (`all`, `server`, `nas`).
+- **`group_vars`** is site/cluster policy shared by a group (`all`, `server`, `nas`, `desktop`).
 - **`host_vars`** is data for one machine: hardware quirks, disk paths, kernel
   parameters.
 - **Extra vars** (`-e` / `--extra-vars`) win over everything and are for one-off
@@ -51,7 +52,7 @@ below.
 | --- | --- | --- |
 | `roles/<role>/defaults/main.yml` | The role's public, distro-neutral API and safe fallbacks | `base_firewall_enabled`, `longhorn_prereqs_enabled`, empty `base_kernel_params` |
 | `inventory/group_vars/all/` | Values shared by the whole deployment | k3s version, pod/service CIDRs, `tailscale_cidr`, `manage_firewall`, `base_supported_platforms` |
-| `inventory/group_vars/<group>/` | Policy for one group | `scheduled_shutdown_calendar` for `server`, RustFS settings for `nas` |
+| `inventory/group_vars/<group>/` | Policy for one group | `scheduled_shutdown_calendar` for `server`, RustFS settings for `nas`, desktop policy notes for `desktop` |
 | `inventory/host_vars/<host>.yml` | Hardware and site facts for one node | `base_kernel_params`, `tpm_unlock_*`, `longhorn_prereqs_data_path`, `usb_autosuspend_vendors` |
 | `roles/<role>/vars/<os_family>.yml` | Internal distro implementation (not user configurable) | EL package names, repository URLs, GRUB paths |
 
@@ -68,6 +69,7 @@ belongs in `vars/<os_family>.yml`; if it is a supported knob, it belongs in `def
 | [`../inventory/group_vars/all/10-k3s.yml`](../inventory/group_vars/all/10-k3s.yml) | `server_config_yaml` (the k3s server configuration rendered into `config.yaml`) |
 | [`../inventory/group_vars/all/20-tailscale.yml`](../inventory/group_vars/all/20-tailscale.yml) | `base_tailscale_advertise_routes: [192.168.2.0/24]` |
 | [`../inventory/group_vars/server.yml`](../inventory/group_vars/server.yml) | `scheduled_shutdown_calendar`, `scheduled_shutdown_message` |
+| [`../inventory/group_vars/desktop.yml`](../inventory/group_vars/desktop.yml) | Desktop group policy notes only (role defaults carry the values); open decisions recorded there (22:00 shutdown, TV scaling, idle-lock timeout) |
 | [`../inventory/group_vars/nas/main.yml`](../inventory/group_vars/nas/main.yml) | RustFS switches |
 | [`../inventory/group_vars/nas/vault.yml`](../inventory/group_vars/nas/vault.yml) | Encrypted secrets (RustFS credentials; the retired ZFS dataset key may still be present) |
 | [`../inventory/host_vars/k3s-01.yml`](../inventory/host_vars/k3s-01.yml) | `base_kernel_params` (crashkernel, USB quirk, `rd.luks.uuid=luks-9a4f6b4f-…`, `rd.lvm.vg=Aleph-vg`), `longhorn_prereqs_data_path: /mnt/data`, `usb_autosuspend_vendors`, and the `tpm_unlock_*` root-LUKS keys |
@@ -140,8 +142,8 @@ Roles that install packages or manage OS services keep their distro details in
   knobs. Override the public default instead of the `vars/` file.
 
 Both `RedHat.yml` and `Debian.yml` are provided for `base`, `k3s_prereqs`,
-`longhorn_prereqs`, `cockpit`, and `rustfs`; `tpm_unlock` is Debian 13 only and
-ships only `vars/Debian.yml`. Debian runs with
+`longhorn_prereqs`, `cockpit`, and `rustfs`; `tpm_unlock` and `desktop` are Debian 13 only and
+ship only `vars/Debian.yml`. Debian runs with
 `APT::Install-Recommends "false"` and `APT::Install-Suggests "false"` written by
 `base`, so a component Debian only lists as `Recommends` must be named explicitly
 in `Debian.yml`.

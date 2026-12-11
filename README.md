@@ -69,12 +69,12 @@ the Helm release itself is GitOps-managed).
 ## What's inside
 
 ```
-site.yml                  # 6 imports: preflight → base → k3s → virtualization → nas → power
-plays/                    # one play per function: preflight.yml, base.yml, k3s.yml,
+site.yml                  # 7 imports: preflight → base → desktop → k3s → virtualization → nas → power
+plays/                    # one play per function: preflight.yml, base.yml, desktop.yml, k3s.yml,
                           # virtualization.yml, nas.yml, power.yml
-inventory/hosts.yml       # server/agent groups, hypervisors, Tailscale-backed ansible_host
+inventory/hosts.yml       # server/agent groups, hypervisors, desktop, Tailscale-backed ansible_host
 inventory/group_vars/     # site/cluster policy: all/00-defaults.yml, 10-k3s.yml,
-                          # 20-tailscale.yml, server.yml, nas/
+                          # 20-tailscale.yml, server.yml, desktop.yml, nas/
 inventory/host_vars/      # per-node hardware/site data: k3s-01.yml
 values/                   # single source of truth for both Helm charts
   cilium/values.yaml      # + values-dev.yaml overlay reference
@@ -82,17 +82,18 @@ values/                   # single source of truth for both Helm charts
 roles/
   base/                   # EL9/10 + Debian 13 baseline: packages, firewall, GRUB, kdump
   tpm_unlock/             # Debian 13 opt-in TPM2 unlock of the root LUKS2 volume via dracut
+  desktop/                # Debian 13 GNOME TV desktop: GDM autologin (seom), dconf TV settings, GSConnect ports, Flatpak/Bazaar
   k3s_prereqs/            # k3s payload: Helm + helm-diff, socat, EL kernel-modules-extra, k3s firewall
   kernel_modules/         # br_netfilter, overlay, sysctls, reboot-required detection
   cockpit/                # Cockpit on EL9/10 + Debian 13, libvirt, pool, own 9090 firewall rule
   cilium/                 # Gateway API CRDs → Cilium chart → accept_local fix
   longhorn_prereqs/       # iscsi/dm_crypt modules, filesystem assert, fail-loud checks
   argocd/                 # Argo CD chart, Lua health checks, CiliumNetworkPolicies
-  scheduled_shutdown/     # nightly power-off timer (20:00 America/Bogota); power-on stays in BIOS
+  scheduled_shutdown/     # nightly power-off timer (22:00 America/Bogota); power-on stays in BIOS
 ```
 
 Firewall is per-role on purpose: `base` owns only the common rules (daemon,
-Tailscale, masquerade); `k3s_prereqs` and `cockpit` open exactly what they
+Tailscale, masquerade); `k3s_prereqs`, `cockpit` and `desktop` open exactly what they
 need — a future docker-only node gets `base` and zero k3s packages.
 
 Roles with OS-specific logic keep a deliberate split: `roles/<role>/defaults/` is the
@@ -101,7 +102,7 @@ public, distro-neutral API you can override from inventory, while
 repositories, GRUB paths) loaded with `include_vars`. The latter outranks inventory by
 design. Both `RedHat.yml` (EL9/10) and `Debian.yml` (Debian 13) ship for every role
 with OS-specific logic: `base`, `k3s_prereqs`, `longhorn_prereqs`, `cockpit`, `rustfs`.
-`tpm_unlock` is Debian 13 only and ships only `vars/Debian.yml`.
+`tpm_unlock` and `desktop` are Debian 13 only and ship only `vars/Debian.yml`.
 
 Debian hosts are installed with `APT::Install-Recommends "false"` and
 `APT::Install-Suggests "false"` (`roles/base` writes
@@ -154,7 +155,7 @@ Idempotency is a feature, not an accident — the second run should report almos
 changed. The playbook reboots nothing by itself; when kernel modules are missing for the
 running kernel, roles **report** `reboot required` and stop short of silently continuing.
 The one scheduled stop is `roles/scheduled_shutdown`: `site.yml` arms a nightly
-20:00 `America/Bogota` power-off, and the node is brought back out of band from BIOS.
+22:00 `America/Bogota` power-off, and the node is brought back out of band from BIOS.
 
 ## Design decisions
 

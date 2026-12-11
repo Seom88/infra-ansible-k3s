@@ -1,0 +1,10 @@
+# Managed by Ansible -- roles/desktop/templates/gdm3-daemon.conf.j2
+#
+# Debian's gdm3 path (not /etc/gdm/custom.conf). Autologin for the session
+# user is required so a reboot or power recovery lands straight in the live
+# session where GSConnect runs: GSConnect lives inside the user session,
+# not in the greeter, and cannot unlock the GDM login screen. Values keep
+# Debian's shipped lowercase `true` spelling.
+[daemon]
+AutomaticLoginEnable=true
+AutomaticLogin={{ desktop_session_user }}

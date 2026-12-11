@@ -8,17 +8,18 @@ reference, [`runbook.md`](runbook.md) for day-2 operations.
 
 ```
                       ┌────────────────────────────────────────────┐
-   Ansible control    │  site.yml (6 imports, ordered)             │
+   Ansible control    │  site.yml (7 imports, ordered)             │
    node (your laptop/ │   1. preflight: control node + platform    │
    bastion)           │   2. base play: assert + base (common      │
         │ SSH         │      firewall) on managed_nodes            │
-        │ become      │   3. k3s play on k3s_cluster: k3s_prereqs  │
-        │ pipelining  │      → kernel_modules → longhorn_prereqs   │
-        └────────────►│      → k3s server (k3s.orchestration 1.2.2)│
+        │ become      │   3. desktop: GNOME on desktop group       │
+        │ pipelining  │   4. k3s play on k3s_cluster: k3s_prereqs  │
+        └────────────►│      → kernel_modules → longhorn_prereqs   │
+                      │      → k3s server (k3s.orchestration 1.2.2)│
                       │      → k3s agents → Cilium → Argo CD       │
-                      │   4. virtualization: cockpit on hypervisors│
-                      │   5. nas: RustFS                            │
-                      │   6. power: scheduled shutdown              │
+                      │   5. virtualization: cockpit on hypervisors│
+                      │   6. nas: RustFS                            │
+                      │   7. power: scheduled shutdown              │
                       └───────────────────┬────────────────────────┘
                                           │
                  ┌────────────────────────▼───────────────────────┐
@@ -83,8 +84,13 @@ supported families, opens `41641/udp` (Tailscale), trusts `tailscale0` by
 interface and enables masquerade; `k3s_prereqs` opens `6443/tcp` (apiserver),
 `10250/tcp` (kubelet), `8472/udp` (VXLAN fallback), `4240/tcp` (Cilium health),
 `80/tcp` + `443/tcp` (Gateway) and trusts the pod / service CIDRs as sources;
-`cockpit` opens `9090/tcp` only after the web listener is probed active. Every
-change is validated with `firewall-cmd --check-config` before reload.
+`cockpit` opens `9090/tcp` only after the web listener is probed active;
+`desktop` opens the GSConnect phone-control range `1714-1764/tcp` +
+`1714-1764/udp` (KDE Connect protocol: base 1716, transfers 1739-1764, legacy
+1714-1715; UDP broadcast is discovery) on the TV node. Changes by the
+roles that open ports are validated with `firewall-cmd --check-config`
+before reload — except `desktop`, which applies its range directly via
+`ansible.posix.firewalld` without that check.
 
 Debian has no firewalld in its default install, so `base` installs it explicitly
 (`firewalld` + `python3-firewall`, both direct packages under the no-recommends

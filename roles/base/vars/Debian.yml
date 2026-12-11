@@ -10,6 +10,26 @@
 # binding for ansible.posix.firewalld, and curl needs the CA bundle for the
 # Helm download in k3s_prereqs. ca-certificates is a Recommends of curl on
 # Debian, so no-recommends would otherwise leave HTTPS verification broken.
+# Debian trixie APT sources, rendered by templates/apt-debian.sources.j2.
+# A hand-written deb822 template is used instead of
+# ansible.builtin.deb822_repository on purpose: that module (present since
+# ansible-core 2.19) needs the python3-debian library on the target, which
+# this role does not otherwise depend on, and a single rendered file with the
+# two stanzas below is easier to audit and to render offline. URIs/suites
+# verified against deb.debian.org/debian/dists/trixie (InRelease lists
+# main/contrib/non-free/non-free-firmware) and the node's own installer
+# sources (trixie, trixie-updates on deb.debian.org; trixie-security on
+# security.debian.org/debian-security). No Signed-By line: APT falls back to
+# the packaged Debian archive keyrings in /etc/apt/trusted.gpg.d.
+base_apt_sources_file: /etc/apt/sources.list.d/debian.sources
+base_apt_debian_uri: https://deb.debian.org/debian
+base_apt_security_uri: https://security.debian.org/debian-security
+base_apt_suites:
+  - trixie
+  - trixie-updates
+base_apt_security_suites:
+  - trixie-security
+
 base_packages:
   - curl
   - ca-certificates

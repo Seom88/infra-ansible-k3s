@@ -1,5 +1,5 @@
 ---
 # Site schedule for the k3s servers: nightly power-off in the operator's zone.
 # The role defaults are intentionally empty; the real schedule lives here.
-scheduled_shutdown_calendar: "*-*-* 20:00:00 America/Bogota"
-scheduled_shutdown_message: "Scheduled power-off: 20:00 America/Bogota."
+scheduled_shutdown_calendar: "*-*-* 22:00:00 America/Bogota"
+scheduled_shutdown_message: "Scheduled power-off: 22:00 America/Bogota."

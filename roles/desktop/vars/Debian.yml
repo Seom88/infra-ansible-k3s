@@ -1,0 +1,233 @@
+---
+# Internal implementation details for the Debian family (Debian 13 trixie).
+# Loaded by tasks/main.yml through include_vars after the platform guard; this
+# is not a user-facing knob. There is deliberately no RedHat.yml: the role is
+# Debian 13 only.
+#
+# This host runs with APT Recommends and Suggests disabled (roles/base writes
+# /etc/apt/apt.conf.d/99norecommends before the first package transaction),
+# so every package below is named explicitly, including the ones Debian only
+# ships as Recommends/Suggests of the rest:
+#   gdm3                  - only a Recommends of gnome-shell; the display
+#                           manager that provides autologin
+#   gnome-remote-desktop  - only a Recommends of gnome-shell; provides the
+#                           RDP/grdctl bootstrap used to pair GSConnect
+#                           without a keyboard
+#   gnome-keyring         - only a Suggests of gnome-session; credential
+#                           storage for the browser, GSConnect and RDP
+#   libpam-gnome-keyring  - only a Recommends of gnome-keyring (and a
+#                           Suggests of gdm3); PAM unlock of the keyring
+#                           at autologin. Harmless if it never applies
+#   dconf-cli             - provides the /usr/bin/dconf binary the
+#                           "dconf update" handler runs (verified against
+#                           the trixie .deb: dconf-service, which the
+#                           guaranteed dconf-gsettings-backend pulls in,
+#                           ships only the D-Bus-activated service, never
+#                           the CLI; gdm3 also Depends on dconf-cli, but the
+#                           handler must not rely on that transitive)
+#   openssl               - NOT declared by the GSConnect package at all;
+#                           GSConnect shells out to the openssl binary to
+#                           generate its TLS certificate
+#   network-manager       - the daemon is in NO Depends of the stack above:
+#                           gnome-shell / gnome-settings-daemon /
+#                           gnome-control-center only Depends on the libnm0
+#                           client library; the daemon itself only arrives
+#                           via Recommends (gnome-core Recommends it, gnome
+#                           Depends on it), so under no-recommends it was
+#                           missing and the first real session reported
+#                           "NetworkManager not running" (2026-12-11) —
+#                           the Shell network indicator and Control Center
+#                           talk to it over D-Bus and showed nothing. No
+#                           enable task is needed: the trixie .deb postinst
+#                           (dh_installsystemd) enables NetworkManager.service
+#                           on fresh install (was-enabled defaults true) and
+#                           starts it. k3s/Cilium safety: the shipped
+#                           /etc/NetworkManager/NetworkManager.conf sets
+#                           plugins=ifupdown,keyfile with managed=false, so
+#                           the static eno1 in /etc/network/interfaces (the
+#                           cilium role's interface) stays unmanaged —
+#                           NetworkManager never steals it. That
+#                           managed=false is ifupdown-only, though: the
+#                           keyfile plugin still managed every LXD lxc*
+#                           veth on k3s-01 (81 of them, first NM start),
+#                           flooding firewalld until it hung — hence the
+#                           unmanaged-devices drop-in deployed before the
+#                           package task (tasks/main.yml).
+#   wpasupplicant         - only a Recommends of network-manager; the Wi-Fi
+#                           supplicant backend NetworkManager drives
+#   wireless-regdb        - only a Recommends of network-manager; regulatory
+#                           database for Wi-Fi channels (tiny)
+#   bluez                 - Bluetooth daemon. The GNOME libraries are already
+#                           guaranteed transitively (gir1.2-gnomebluetooth-3.0
+#                           via gnome-shell, libgnome-bluetooth-ui via
+#                           gnome-control-center), but there is no
+#                           `gnome-bluetooth` package in trixie and no daemon
+#                           in the Depends closure: gnome-bluetooth-sendto
+#                           (a Recommends of gnome-control-center) Depends on
+#                           bluez. blueman is deliberately NOT named — the
+#                           Shell/Control Center Bluetooth panels use the
+#                           daemon directly, blueman would add a second
+#                           GTK3 tray UI.
+#   unzip                 - only a Recommends of gnome-shell, but the Shell
+#                           itself executes `unzip -uod <dir> -- <file>` to
+#                           extract any downloaded extension zip (then
+#                           glib-compile-schemas); Extension Manager (Flatpak)
+#                           only calls InstallRemoteExtension over D-Bus and
+#                           the host Shell does the extraction. Mandatory to
+#                           install GSConnect (web v74) from
+#                           extensions.gnome.org — via Extension Manager and
+#                           via the browser — on a minimal no-recommends
+#                           Debian; without it the install fails (real node,
+#                           2026-12-11; Fedora ships unzip by default, which
+#                           is why it worked there)
+#   gnome-browser-connector
+#                         - only a Recommends of gnome-shell (42.1-6 in
+#                           trixie); provides
+#                           /usr/bin/gnome-browser-connector-host, the
+#                           native-messaging host that lets a browser on
+#                           extensions.gnome.org install into the Shell. NOT
+#                           needed for the Extension Manager path — named to
+#                           keep the browser install path working too
+#
+#   nethogs / lm-sensors  - host dependencies of Mission Center
+#   libcap2-bin           (io.missioncenter.MissionCenter, Flatpak installed
+#                           manually on the node, deliberately NOT in
+#                           desktop_flatpak_apps pending the user's decision):
+#                           Magpie runs on the host via flatpak-spawn --host
+#                           and executes `nethogs -v 2 -C` for per-process
+#                           network, and reads fans from /sys/class/hwmon
+#                           directly; lm-sensors is only needed for its
+#                           sensors-detect tool. libcap2-bin provides the
+#                           getcap/setcap binaries the role's
+#                           probe/setcap steps run; it is in no Depends of
+#                           nethogs/lm-sensors in trixie (it arrives de
+#                           facto via iproute2 on a base install), so it is
+#                           named explicitly under the no-recommends
+#                           doctrine, like openssl/unzip. The app's own root
+#                           setup (setcap on nethogs + sensors-detect --auto)
+#                           cannot run from the GUI here: the seom session is
+#                           not an admin by design (alpha is the sudo account)
+#                           and pkexec is deliberately not added, so Ansible
+#                           (become) does that setup in tasks/main.yml.
+#   firmware-intel-graphics / intel-microcode / intel-media-va-driver /
+#   vainfo
+#                         - Intel hardware verified read-only over SSH on
+#                           k3s-01 (2026-12-11): Intel Core i7-8700T (Coffee
+#                           Lake, 8th gen), Intel UHD Graphics 630
+#                           [8086:3e92] driven by i915. firmware-intel-graphics
+#                           (non-free-firmware; provides the GuC/HuC/DMC blobs
+#                           in /usr/lib/firmware/i915) and intel-microcode
+#                           (non-free-firmware) are already present on the
+#                           node (presumably from the installer; not
+#                           reinstalled by Ansible), but named explicitly so a
+#                           minimal reinstall and microcode updates do not
+#                           depend on installer leftovers; both require the
+#                           non-free-firmware component that roles/base now
+#                           guarantees in debian.sources. intel-media-va-driver
+#                           (iHD, main; NOT installed today) is the VA-API
+#                           driver for Broadwell (GEN8) and later — Coffee
+#                           Lake GT2 is GEN9 — while i965-va-driver covers
+#                           Haswell (GEN7) and earlier only, so it is
+#                           deliberately NOT named. vainfo (main, tiny) is the
+#                           cheap diagnostic that proves the iHD driver loads
+#                           after applying the role.
+#
+# Deliberately never installed:
+#   gnome-core / gnome    - metapackages; gnome-core Depends on gnome-software
+#   gnome-software        - Flatpak + Bazaar is the only app store here
+#   kdeconnect            - daemon incompatible with GSConnect in the session
+#   gnome-shell-extension-gsconnect
+#                         - Debian ships upstream v62; the web install (v74
+#                           at decision time) via Extension Manager replaces
+#                           it, and both copies share the same UUID
+#   modemmanager          - only a Recommends of network-manager/geoclue-2.0;
+#                           WWAN/mobile-broadband only, no modem on this node
+#   geoclue-2.0           - location daemon (client lib already transitive
+#                           via gnome-shell/gsettings-daemon); on a keyboard-
+#                           less TV controlled from the phone it adds nothing
+#                           the session needs
+#   avahi-daemon          - not needed for GSConnect: the web v74 extension
+#                           discovers the phone via its own UDP broadcast on
+#                           1716, no mDNS/Avahi involved
+#   ibus                  - only a Recommends of gnome-shell; input methods /
+#                           on-screen keyboard are pointless here — typing
+#                           arrives through GSConnect's Mutter RemoteDesktop
+#                           injection from the phone — and its closure is large
+#   network-manager-gnome / network-manager-applet (nm-applet)
+#                         - GNOME Shell 48 and Control Center talk to
+#                           NetworkManager over D-Bus directly; the applet is
+#                           a legacy XEmbed systray tray, not needed (Control
+#                           Center's nm-connection-editor alternative is
+#                           likewise unnecessary for the same reason)
+#
+# Guaranteed transitives of the list above (NOT named again): gnome-session-
+# bin/common, gnome-shell-common, libmutter-16-0 +
+# mutter-common/mutter-common-bin (the binary `mutter` package itself is
+# NOT in the Depends closure), libgdm1, accountsservice,
+# gsettings-desktop-schemas, xwayland, dconf-service and
+# dconf-gsettings-backend (Depends of gnome-shell/gdm3), upower (Depends of
+# gnome-session-bin), pipewire + wireplumber (Depends of
+# gnome-remote-desktop; the pipewire-audio chain gnome-settings-daemon
+# Depends on lands on the same pair), adwaita-icon-theme/fonts-cantarell
+# (Depends of gnome-session), xdg-user-dirs (via nautilus).
+desktop_packages:
+  - gnome-shell
+  - gdm3
+  - gnome-session
+  - gnome-settings-daemon
+  - gnome-control-center
+  - xdg-desktop-portal-gnome
+  - nautilus
+  - openssl
+  - flatpak
+  - gnome-remote-desktop
+  - gnome-keyring
+  - libpam-gnome-keyring
+  - dconf-cli
+  - network-manager
+  - wpasupplicant
+  - wireless-regdb
+  - bluez
+  - unzip
+  - gnome-browser-connector
+  - firmware-intel-graphics
+  - intel-microcode
+  - intel-media-va-driver
+  - vainfo
+  - nethogs
+  - lm-sensors
+  - libcap2-bin
+
+# System dconf profile and keyfile. Settings are delivered as keyfiles in
+# /etc/dconf/db/local.d and compiled with `dconf update` (see the handler),
+# never with gsettings as the session user.
+desktop_dconf_profile: /etc/dconf/profile/user
+desktop_dconf_profile_dir: /etc/dconf/profile
+desktop_dconf_keyfile_dir: /etc/dconf/db/local.d
+desktop_dconf_keyfile: /etc/dconf/db/local.d/00-desktop
+desktop_dconf_binary: /usr/bin/dconf
+desktop_flatpak_binary: /usr/bin/flatpak
+
+# Mission Center host support (see the nethogs/lm-sensors note above and
+# tasks/main.yml): the real nethogs ELF, its /usr/local/bin link, the file
+# capabilities Mission Center's own setup script grants, the conf the
+# sensors-detect script writes when it finds modules to load, and the role's
+# own one-shot marker. The marker lives under /var/lib (persistent, kept
+# root-owned by the become play) rather than in /etc/modprobe.d so it can
+# never be confused with the script's conf: either one existing means the
+# detection is already done.
+desktop_nethogs_binary: /usr/sbin/nethogs
+desktop_nethogs_link: /usr/local/bin/nethogs
+desktop_nethogs_caps: "cap_net_admin,cap_net_raw,cap_dac_read_search,cap_sys_ptrace"
+desktop_getcap_binary: /usr/sbin/getcap
+desktop_setcap_binary: /usr/sbin/setcap
+desktop_sensors_detect_binary: /usr/sbin/sensors-detect
+desktop_lm_sensors_conf: /etc/modprobe.d/lm_sensors.conf
+desktop_sensors_detect_marker_dir: /var/lib/desktop
+desktop_sensors_detect_marker: /var/lib/desktop/.sensors-detect.done
+
+# NetworkManager unmanaged-devices drop-in (see the default above for why).
+# Deployed before the package task: on a clean install the postinst starts
+# the daemon inside this play, so the config must be on disk first.
+desktop_networkmanager_conf_dir: /etc/NetworkManager/conf.d
+desktop_networkmanager_conf: /etc/NetworkManager/conf.d/10-unmanaged.conf

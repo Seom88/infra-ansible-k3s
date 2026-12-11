@@ -1,0 +1,45 @@
+# Managed by Ansible -- roles/desktop/templates/dconf-00-desktop.j2
+# System keyfile, compiled into the local dconf database by `dconf update`
+# (see handlers/main.yml). Values are GVariant text: unsigned integers carry
+# an explicit uint32 prefix and strings use single quotes. Types follow the
+# trixie .gschema.xml definitions: lock-enabled b, lock-delay u,
+# idle-delay u (seconds), sleep-inactive-*-type enum, scaling-factor u
+# integer scale.
+#
+# Screen lock on idle is ENABLED on purpose (lock-enabled, lock-delay 0):
+# the browser and logged-in accounts stay open in the session, so the TV
+# locks itself when nobody is watching and the user unlocks it from the
+# phone. System suspend stays disabled ('nothing' on both AC and battery):
+# a machine in suspend-to-RAM has no network stack to receive the phone.
+[org/gnome/desktop/screensaver]
+lock-enabled=true
+lock-delay=uint32 0
+
+[org/gnome/desktop/session]
+idle-delay=uint32 {{ desktop_idle_delay | int }}
+
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+sleep-inactive-battery-type='nothing'
+idle-dim=false
+# No lid-close keys here on purpose: lid-close-ac-action /
+# lid-close-battery-action do not exist in the trixie
+# gnome-settings-daemon-common 48.1-1 gschema (verified against the .deb;
+# the schema has no lid keys at all). Lid switches are handled by
+# systemd-logind (HandleLidSwitch), not by gnome-settings-daemon, so
+# writing those keys would deliver dead configuration.
+
+# Display scaling for the 10-foot UI. scaling-factor is an INTEGER uint32,
+# never a fraction: 0 = automatic (key omitted, desktop_scaling_factor
+# default), 1 = 100%, 2 = 200%, 3 = 300%. Fractional scaling has no
+# scaling-factor value: on Mutter 48 it is still experimental and goes
+# through org.gnome.mutter experimental-features instead (it stopped being
+# experimental in Mutter 50; MUTTER_DEBUG_FLAGS no longer applies on 48).
+{% if desktop_scaling_factor | int > 0 %}
+[org/gnome/desktop/interface]
+scaling-factor=uint32 {{ desktop_scaling_factor | int }}
+{% endif %}
+{% if desktop_fractional_scaling | bool %}
+[org/gnome/mutter]
+experimental-features=['scale-monitor-framebuffer']
+{% endif %}

@@ -1,0 +1,113 @@
+---
+# GNOME desktop on the TV node, driven from the phone over the KDE Connect
+# protocol (GSConnect in the user session; see vars/Debian.yml and
+# odd/tasks/debian-phase-2-desktop.md). Debian 13 only.
+#
+# The role is enabled by default: plays/desktop.yml already limits it to the
+# `desktop` inventory group, so membership in that group is the opt-in (the
+# cockpit pattern, unlike tpm_unlock which rides the all-nodes base play and
+# therefore defaults false). Set desktop_role_enabled: false to opt a desktop
+# host out without removing it from the group.
+desktop_role_enabled: true
+
+# User who owns the desktop session on the TV. Deliberately NOT the
+# ansible/admin user (alpha): that account keeps passwordless root sudo for
+# Ansible and must never be the autologin/graphical-session account. The
+# repository has no evidence this user already exists on the node, so the
+# role guarantees it (desktop_create_session_user below).
+desktop_session_user: seom
+
+# Create the session user (with home, system default shell, no password
+# managed here) when it does not exist. Set false only when the account is
+# provisioned out of band: the role then fails loud before touching
+# /etc/gdm3/daemon.conf if the user is missing, instead of autologin
+# pointing at a nonexistent account.
+desktop_create_session_user: true
+
+# Seconds of inactivity before the session locks itself. Screen lock on idle
+# is enabled on purpose: the browser and logged-in accounts stay open in the
+# session, so the TV locks itself when nobody is watching; the user unlocks
+# it from the phone definition (GSConnect web, verified on Fedora GNOME).
+# This is screen lock only, never system suspend: a suspended machine has no
+# network stack to receive the phone's packets.
+desktop_idle_delay: 300
+
+# Integer display scaling written to org.gnome.desktop.interface
+# scaling-factor. Valid values are uint32 integers, NOT fractions:
+# 0 = automatic (the key is omitted from the keyfile), 1 = 100%, 2 = 200%,
+# 3 = 300%. Default 0 on purpose: the TV resolution is still an open
+# decision, so do not pin 2 blindly.
+desktop_scaling_factor: 0
+
+# Fractional scaling on Mutter 48 is still experimental
+# (org.gnome.mutter experimental-features). When true, the keyfile adds
+# 'scale-monitor-framebuffer'; it only became non-experimental in Mutter 50,
+# and MUTTER_DEBUG_FLAGS no longer applies on 48.
+desktop_fractional_scaling: false
+
+# Same zone base guarantees firewalld on (base runs before desktop and
+# installs firewalld on Debian 13).
+desktop_firewall_zone: "{{ base_firewall_zone | default('public') }}"
+
+# GSConnect phone control speaks the KDE Connect protocol: base port 1716,
+# transfers 1739-1764, plus legacy 1714-1715. Open the whole 1714-1764 range
+# explicitly (never a predefined firewalld service), TCP and UDP (UDP
+# broadcast is discovery).
+desktop_firewall_ports:
+  - "1714-1764/tcp"
+  - "1714-1764/udp"
+
+# Interface-name patterns NetworkManager must never manage: the LXD lxc*
+# veths, Cilium's cilium_* devices, podman0 and generic veth*. They are
+# host/container virtual interfaces, not desktop uplinks. Deployed as a
+# [keyfile] unmanaged-devices drop-in BEFORE the packages install, because
+# on k3s-01 NetworkManager's first start enumerated 81 lxc* veths, created
+# a keyfile connection per interface and flooded firewalld with
+# per-interface zone changes until the daemon hung at 100% CPU (the
+# firewalld task below then failed with D-Bus NoReply). The shipped
+# managed=false only covers the ifupdown plugin (static eno1); the keyfile
+# plugin manages these veths unless they are listed here.
+desktop_networkmanager_unmanaged_interfaces:
+  - "lxc*"
+  - "cilium_*"
+  - "podman0"
+  - "veth*"
+
+# GDM3 autologin config on Debian (not /etc/gdm/custom.conf). Autologin is
+# required so a reboot/power recovery lands straight in the live seom
+# session where GSConnect runs, with no greeter interaction: GSConnect does
+# not run in the greeter and cannot unlock it.
+desktop_gdm_daemon_conf: /etc/gdm3/daemon.conf
+
+# Flathub system remote the role registers, and the Flatpak apps it
+# installs: Bazaar (the Flatpak-only app store — still the store; the rest
+# is just the user's own app set, installed up front Phase-1 style) and
+# Extension Manager (the manual GUI path to install GSConnect from
+# extensions.gnome.org), plus the user's personal GNOME apps below (every
+# id verified against Flathub 2026-12-11, exact case).
+# Installing/enabling GSConnect itself and pairing the phone are manual GUI
+# steps, deliberately NOT automated here.
+desktop_flatpak_remote_name: flathub
+desktop_flatpak_remote_url: "https://dl.flathub.org/repo/flathub.flatpakrepo"
+desktop_flatpak_apps:
+  - io.github.kolunmi.Bazaar
+  - com.mattjakeman.ExtensionManager
+  # Personal GNOME apps of the desktop user (org.gnome.* set, 2026-12-11).
+  - org.gnome.Calculator
+  - org.gnome.Calendar
+  - org.gnome.Characters
+  - org.gnome.Connections
+  - org.gnome.Contacts
+  - org.gnome.Papers
+  - org.gnome.Logs
+  - org.gnome.Loupe
+  - org.gnome.Maps
+  - org.gnome.NautilusPreviewer
+  - org.gnome.Snapshot
+  - org.gnome.Weather
+  - org.gnome.baobab
+  - org.gnome.clocks
+  - org.gnome.font-viewer
+  - org.gnome.Showtime
+  - org.gnome.TextEditor
+  - org.gnome.Decibels

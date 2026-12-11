@@ -5,7 +5,8 @@ galaxy_info:
   description: >-
     Multi-distro-ready base OS layer for a managed node: distribution guard
     rail, generic packages (curl, tar, git), persistent systemd journal, time
-    synchronisation, host facts, the common host firewall (daemon running,
+    synchronisation, Debian APT policy and deb822 sources (non-free-firmware
+    included), host facts, the common host firewall (daemon running,
     Tailscale port/interface, masquerade), the kernel command line with the
     crashkernel reservation, the kdump crash capture service, and the Tailscale
     subnet router that advertises the node LAN into the tailnet. Distribution

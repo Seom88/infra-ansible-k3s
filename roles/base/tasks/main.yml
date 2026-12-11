@@ -34,6 +34,29 @@
         - base_apt_no_recommends | bool
         - ansible_facts['os_family'] == 'Debian'
 
+    # Debian trixie: deb822 sources guaranteeing the default component set
+    # (main contrib non-free non-free-firmware — see base_apt_components
+    # in defaults), so firmware packages in non-free-firmware are
+    # installable at all. Written before the first install via the
+    # apt/package module, like the no-recommends file above; the classic
+    # /etc/apt/sources.list is deliberately NOT touched (see the template
+    # header). A change notifies "base apt sources changed", flushed after
+    # the python3-apt bootstrap / cache refresh below, because the apt
+    # module handler needs the binding the raw bootstrap may just have
+    # installed. That raw bootstrap below may run before the flush;
+    # harmless, because this file is already on disk.
+    - name: Deploy the Debian APT sources (deb822)
+      ansible.builtin.template:
+        src: apt-debian.sources.j2
+        dest: "{{ base_apt_sources_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      when:
+        - base_apt_manage_sources | bool
+        - ansible_facts['os_family'] == 'Debian'
+      notify: base apt sources changed
+
     # The Debian netinstall image usually carries python3-apt, but a minimal
     # image is allowed to omit it and the apt module cannot run without it.
     # Bootstrap just that binding with raw, under the same no-recommends rule,
@@ -62,6 +85,18 @@
         update_cache: true
         cache_valid_time: 3600
       when:
+        - ansible_facts['os_family'] == 'Debian'
+        - base_python3_apt_probe.stat.exists | default(false) or not ansible_check_mode
+
+    # Flush only makes sense once the apt module can run (same guard as the
+    # cache refresh above); with a fresh cache (< cache_valid_time) that task
+    # may have skipped, so the handler is what actually fetches the newly
+    # enabled components before any package transaction in this or later
+    # plays. Without a flush the handler would still run at play end.
+    - name: Apply APT sources changes before installing packages
+      ansible.builtin.meta: flush_handlers
+      when:
+        - base_apt_manage_sources | bool
         - ansible_facts['os_family'] == 'Debian'
         - base_python3_apt_probe.stat.exists | default(false) or not ansible_check_mode
 

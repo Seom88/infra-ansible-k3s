@@ -1,0 +1,13 @@
+# Managed by Ansible -- roles/desktop/templates/networkmanager-unmanaged.conf.j2
+#
+# NetworkManager must never manage container/host virtual interfaces
+# (desktop_networkmanager_unmanaged_interfaces): on k3s-01 its first start
+# enumerated 81 LXD lxc* veths plus cilium_*/podman0/veth*, created a
+# keyfile connection per interface and flooded firewalld with
+# per-interface zone changes until the daemon hung at 100% CPU. The
+# shipped managed=false in NetworkManager.conf covers only the ifupdown
+# plugin (static eno1); the keyfile plugin manages these veths without
+# this drop-in. Patterns are joined with ';' and no spaces, as
+# NetworkManager's unmanaged-devices syntax requires.
+[keyfile]
+unmanaged-devices={{ desktop_networkmanager_unmanaged_interfaces | map('regex_replace', '^', 'interface-name:') | list | join(';') }}

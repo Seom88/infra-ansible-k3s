@@ -1,0 +1,35 @@
+---
+# Autologin only takes effect when gdm3 re-reads daemon.conf, so a changed
+# file restarts the display manager (molde: scheduled_shutdown restarts its
+# timer on a changed calendar). Handlers carry distinct names and share one
+# namespaced topic, matching repo convention.
+- name: Restart GDM3 to apply autologin
+  ansible.builtin.systemd_service:
+    name: gdm3.service
+    state: restarted
+  when: not ansible_check_mode
+  listen: "desktop restart gdm3"
+
+# A changed unmanaged-devices drop-in only takes effect when
+# NetworkManager re-reads its config, so restart the daemon (flushed right
+# after the package task, before the firewalld task). Notified ONLY by the
+# drop-in template: no change, no restart.
+- name: Restart NetworkManager to apply unmanaged devices
+  ansible.builtin.systemd_service:
+    name: NetworkManager.service
+    state: restarted
+  when: not ansible_check_mode
+  listen: "desktop restart networkmanager"
+
+# `dconf update` compiles every keyfile under /etc/dconf/db/*.d into the
+# system databases the profile points at. It always rewrites the compiled
+# database, so changed_when stays honestly true; it is a handler, so it
+# only runs when the profile or keyfile actually changed.
+- name: Compile the system dconf databases
+  ansible.builtin.command:  # noqa: command-instead-of-module
+    argv:
+      - "{{ desktop_dconf_binary }}"
+      - update
+  changed_when: true
+  when: not ansible_check_mode
+  listen: "desktop update dconf"

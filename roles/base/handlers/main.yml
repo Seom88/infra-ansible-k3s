@@ -11,6 +11,11 @@
   changed_when: false
   listen: base journald changed
 
+- name: Refresh APT cache after sources change
+  ansible.builtin.apt:
+    update_cache: true
+  listen: base apt sources changed
+
 - name: Reload systemd unit configuration
   ansible.builtin.systemd:
     daemon_reload: true

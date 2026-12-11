@@ -1,0 +1,421 @@
+---
+# GNOME desktop for the TV node (Debian 13 only), controlled from the phone
+# via GSConnect. The full decision record lives in
+# odd/tasks/debian-phase-2-desktop.md.
+- name: Configure the GNOME desktop on this node
+  when: desktop_role_enabled | bool
+  block:
+
+    # The assert runs before include_vars on purpose: an unsupported platform
+    # must fail with this message, not with a "vars file not found" error.
+    - name: Refuse to configure the desktop on anything but Debian 13
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] == 'Debian'
+          - ansible_facts['distribution_major_version'] | int == 13
+        fail_msg: >-
+          roles/desktop is written for Debian 13 (trixie) only: its package
+          split, GDM3 autologin path (/etc/gdm3/daemon.conf), dconf keyfile
+          layout and Mutter 48 scaling keys are Debian-specific. This host
+          is {{ ansible_facts['distribution'] }}
+          {{ ansible_facts['distribution_version'] }}
+          (os_family={{ ansible_facts['os_family'] }}, major
+          {{ ansible_facts['distribution_major_version'] }}). Set
+          desktop_role_enabled: false for this host.
+        quiet: true
+
+    - name: Load the Debian-specific implementation settings
+      ansible.builtin.include_vars: "{{ ansible_facts['os_family'] }}.yml"
+
+    - name: Require sane session user and TV display values
+      ansible.builtin.assert:
+        that:
+          - desktop_session_user | trim | length > 0
+          - desktop_idle_delay | int >= 0
+          - desktop_scaling_factor | int >= 0
+          - desktop_scaling_factor | int <= 10
+        fail_msg: >-
+          desktop is enabled but desktop_session_user is empty, or
+          desktop_idle_delay / desktop_scaling_factor fall outside their
+          valid ranges (idle-delay is uint32 seconds >= 0; scaling-factor
+          is a uint32 integer scale: 0 = automatic, 1 = 100%, 2 = 200%, not
+          a fraction). Fix them in inventory/group_vars/desktop.yml or in
+          the role defaults.
+        quiet: true
+
+    # The repo has no evidence the seom account already exists on the TV
+    # node, so the role guarantees it. alpha stays the Ansible/admin user
+    # and is never the graphical session user.
+    - name: Check whether the desktop session user exists
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - getent
+          - passwd
+          - "{{ desktop_session_user }}"
+      register: desktop_session_user_probe
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Refuse autologin for a session user that does not exist
+      ansible.builtin.assert:
+        that:
+          - desktop_create_session_user | bool
+            or desktop_session_user_probe.rc == 0
+        fail_msg: >-
+          User {{ desktop_session_user }} does not exist on this host and
+          desktop_create_session_user is false, so GDM3 autologin would
+          point at a nonexistent account. Create the user out of band, or
+          set desktop_create_session_user: true (the role default) and
+          re-run. Nothing has been changed yet.
+        quiet: true
+
+    - name: Ensure the desktop session user exists
+      ansible.builtin.user:
+        name: "{{ desktop_session_user }}"
+        state: present
+        create_home: true
+      when: desktop_create_session_user | bool
+
+    # NetworkManager drop-in BEFORE the packages: on a clean install the
+    # network-manager postinst enables and starts the daemon inside this
+    # very play, so unmanaged-devices must already be on disk when it first
+    # starts. Otherwise NM enumerates every LXD lxc* veth (81 on k3s-01)
+    # plus cilium_*/podman0/veth*, creates a keyfile connection per
+    # interface and floods firewalld with per-interface zone-change
+    # requests: firewalld hung at 100% CPU and the firewalld task below
+    # died with org.freedesktop.DBus.Error.NoReply. The shipped
+    # managed=false only covers the ifupdown plugin (static eno1); the
+    # keyfile plugin still manages the veths without this drop-in.
+    - name: Ensure the NetworkManager conf.d directory exists
+      ansible.builtin.file:
+        path: "{{ desktop_networkmanager_conf_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy the NetworkManager unmanaged-devices drop-in
+      ansible.builtin.template:
+        src: networkmanager-unmanaged.conf.j2
+        dest: "{{ desktop_networkmanager_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: "desktop restart networkmanager"
+
+    # Explicit package set only (see vars/Debian.yml for why each
+    # Recommends/Suggests-only package is named). Never the gnome/gnome-core
+    # metapackages, gnome-software, the kdeconnect daemon or the Debian
+    # GSConnect package.
+    - name: Install the GNOME desktop packages
+      ansible.builtin.package:
+        name: "{{ desktop_packages }}"
+        state: present
+
+    # Apply the drop-in now that NetworkManager exists (the handler only
+    # fires when the drop-in changed): on a fresh install the postinst has
+    # just started NM with the drop-in already on disk; on an existing node
+    # this restarts the running daemon so it stops managing the veths
+    # BEFORE the firewalld task below talks to firewalld.
+    - name: Apply the NetworkManager drop-in if it changed
+      ansible.builtin.meta: flush_handlers
+
+    # Mission Center host support (the app itself is a manual Flatpak
+    # install, deliberately NOT in desktop_flatpak_apps; see vars/Debian.yml).
+    # Its embedded root setup (setcap on the host nethogs + sensors-detect
+    # --auto) cannot run from the GUI here: seom is not an admin by design
+    # and pkexec is deliberately not added, so this play (become) does it.
+    # setcap/getcap/sensors-detect are CLI-only (no module), hence command
+    # with an honest probe first, like the Flatpak tasks below. Probe the
+    # capabilities on every run: dpkg upgrades of nethogs drop the file
+    # caps, so re-applying them here is what survives an upgrade.
+    - name: Check the host nethogs binary exists for Mission Center
+      ansible.builtin.stat:
+        path: "{{ desktop_nethogs_binary }}"
+      register: desktop_nethogs_stat
+
+    - name: Refuse Mission Center host setup without a nethogs binary
+      ansible.builtin.assert:
+        that:
+          - desktop_nethogs_stat.stat.exists
+          - desktop_nethogs_stat.stat.isreg | default(false)
+        fail_msg: >-
+          The nethogs package was installed but no regular binary is at
+          {{ desktop_nethogs_binary }}, so Mission Center's host collector
+          (Magpie via flatpak-spawn --host, `nethogs -v 2 -C`) cannot run.
+          Check that the nethogs package installed cleanly and re-run.
+        quiet: true
+
+    - name: Probe the file capabilities already on nethogs
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - "{{ desktop_getcap_binary }}"
+          - "{{ desktop_nethogs_binary }}"
+      register: desktop_nethogs_getcap_probe
+      changed_when: false
+      check_mode: false
+
+    - name: Record whether nethogs already carries the Mission Center caps
+      ansible.builtin.set_fact:
+        desktop_nethogs_caps_present: >-
+          {{ 'cap_net_admin' in desktop_nethogs_getcap_probe.stdout
+             and 'cap_net_raw' in desktop_nethogs_getcap_probe.stdout
+             and 'cap_dac_read_search' in desktop_nethogs_getcap_probe.stdout
+             and 'cap_sys_ptrace' in desktop_nethogs_getcap_probe.stdout
+             and ('+ep' in desktop_nethogs_getcap_probe.stdout
+                  or '=ep' in desktop_nethogs_getcap_probe.stdout
+                  or '+pe' in desktop_nethogs_getcap_probe.stdout) }}
+
+    - name: Grant nethogs the file capabilities Mission Center needs
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - "{{ desktop_setcap_binary }}"
+          - "{{ desktop_nethogs_caps }}+pe"
+          - "{{ desktop_nethogs_binary }}"
+      changed_when: not desktop_nethogs_caps_present
+      when: not desktop_nethogs_caps_present
+
+    # sensors-detect --auto (defaults, as recommended by the Mission Center
+    # wiki) derives the SuperIO fan/temperature sensors and persists the
+    # module via /etc/modprobe.d/lm_sensors.conf, which survives reboots.
+    # The script writes that conf only when it finds new modules to load:
+    # with no new sensors, or all hwmon already autoloaded/builtin, it
+    # writes nothing, so the conf alone is not a reliable one-shot guard.
+    # Conversely a pre-existing conf means detection already happened in
+    # the past. Either signal therefore counts as done, and after a real
+    # run the role leaves its own marker so the (slow I2C probe) detection
+    # executes at most once per host. Mission Center reads fans straight
+    # from /sys/class/hwmon; lm-sensors/sensors-detect only feeds its tool.
+    - name: Check the lm-sensors conf and the sensors-detect marker
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: desktop_sensors_detect_stats
+      changed_when: false
+      check_mode: false
+      loop:
+        - "{{ desktop_lm_sensors_conf }}"
+        - "{{ desktop_sensors_detect_marker }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Record whether sensors-detect already ran on this host
+      ansible.builtin.set_fact:
+        desktop_sensors_detect_done: >-
+          {{ desktop_sensors_detect_stats.results[0].stat.exists
+             or desktop_sensors_detect_stats.results[1].stat.exists }}
+
+    - name: Detect hardware sensors once for Mission Center
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - "{{ desktop_sensors_detect_binary }}"
+          - --auto
+      register: desktop_sensors_detect_result
+      changed_when: true
+      when: not (desktop_sensors_detect_done | bool)
+
+    # The marker is created when sensors-detect just ran, or when the
+    # script's conf pre-existed (detection done in the past, marker merely
+    # missing). Steady state (marker or conf already present as the probe
+    # found it, and no run just now) creates nothing and reports ok.
+    - name: Ensure the sensors-detect marker directory exists
+      ansible.builtin.file:
+        path: "{{ desktop_sensors_detect_marker_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      when: >-
+        not desktop_sensors_detect_stats.results[1].stat.exists
+        and (desktop_sensors_detect_stats.results[0].stat.exists
+             or desktop_sensors_detect_result is changed)
+
+    - name: Record that sensors-detect has run on this host
+      ansible.builtin.file:
+        path: "{{ desktop_sensors_detect_marker }}"
+        state: touch
+        owner: root
+        group: root
+        mode: "0644"
+      when: >-
+        not desktop_sensors_detect_stats.results[1].stat.exists
+        and (desktop_sensors_detect_stats.results[0].stat.exists
+             or desktop_sensors_detect_result is changed)
+
+    # PATH caveat: nethogs lands in /usr/sbin, which the seom session PATH
+    # (GDM/pam_env, not a login shell) may not include, and Magpie resolves
+    # a bare `nethogs` with the session PATH. Probing that graphical PATH
+    # from Ansible (runuser/login shell) would not reliably reproduce it,
+    # so always link instead: /usr/local/bin precedes sbin in session
+    # PATHs, force=false never overwrites a real pre-existing binary there,
+    # and the file caps live on the real ELF this link points at (the
+    # setcap above targets the ELF, never the link).
+    - name: Link nethogs into /usr/local/bin for the session PATH
+      ansible.builtin.file:
+        src: "{{ desktop_nethogs_binary }}"
+        dest: "{{ desktop_nethogs_link }}"
+        state: link
+        force: false
+
+    - name: Deploy the GDM3 autologin configuration
+      ansible.builtin.template:
+        src: gdm3-daemon.conf.j2
+        dest: "{{ desktop_gdm_daemon_conf }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: "desktop restart gdm3"
+
+    # System dconf: profile selects user-db plus the compiled local system
+    # database; the keyfile carries only this role's session settings.
+    # Nothing is written through gsettings as the session user.
+    - name: Ensure the dconf profile and keyfile directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop:
+        - "{{ desktop_dconf_profile_dir }}"
+        - "{{ desktop_dconf_keyfile_dir }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Deploy the system dconf profile
+      ansible.builtin.copy:
+        dest: "{{ desktop_dconf_profile }}"
+        content: |
+          user-db:user
+          system-db:local
+        owner: root
+        group: root
+        mode: "0644"
+      notify: "desktop update dconf"
+
+    - name: Deploy the desktop dconf keyfile
+      ansible.builtin.template:
+        src: dconf-00-desktop.j2
+        dest: "{{ desktop_dconf_keyfile }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: "desktop update dconf"
+
+    # Compile before anything later in later plays relies on the settings;
+    # the handler only fires when the profile or keyfile changed.
+    - name: Compile the dconf keyfiles before later configuration
+      ansible.builtin.meta: flush_handlers
+
+    - name: Report the manual GSConnect bootstrap
+      ansible.builtin.debug:
+        msg:
+          - >-
+            Ansible delivers the machine and the tools; the session content
+            is hand-done once, with no keyboard on the TV: over SSH configure
+            gnome-remote-desktop RDP (grdctl), connect RDP from a laptop,
+            then in Extension Manager install GSConnect from
+            extensions.gnome.org (web build, NOT the Debian package) and
+            accept the phone pairing there.
+          - >-
+            Manual on purpose, outside Ansible: installing/enabling the web
+            GSConnect extension and pairing the phone. Expect the first
+            input event after a GSConnect reconnect to be lost (press
+            twice; upstream GSConnect issue #1836).
+
+    # GSConnect phone control (KDE Connect protocol) on the explicit
+    # 1714-1764 TCP+UDP range: base 1716, transfers 1739-1764, legacy
+    # 1714-1715. Never a predefined firewalld service. NetworkManager no
+    # longer manages the container veths (drop-in deployed before the
+    # packages, applied by the flush right after them), so nothing floods
+    # firewalld with per-interface zone changes any more. The ensure task
+    # is only the cheap base-pattern defence (base really runs first in
+    # site.yml, but desktop must not rely on a merely-started daemon); it
+    # cannot revive an already hung daemon — that needs a manual
+    # `systemctl restart firewalld` first (see docs/runbook.md).
+    - name: Ensure firewalld is enabled and running
+      ansible.builtin.systemd:
+        name: "{{ base_firewall_service | default('firewalld') }}"
+        enabled: true
+        state: started
+      when: base_firewall_enabled | default(true) | bool
+
+    - name: Open the GSConnect port range in firewalld
+      ansible.posix.firewalld:
+        port: "{{ item }}"
+        zone: "{{ desktop_firewall_zone }}"
+        permanent: true
+        immediate: true
+        state: enabled
+      loop: "{{ desktop_firewall_ports }}"
+      loop_control:
+        label: "{{ item }}"
+      when: base_firewall_enabled | default(true) | bool
+
+    # Flatpak has no module in ansible-core, so the CLI is used with honest
+    # probes first: mutate only when the remote/app is actually missing, so
+    # re-runs report ok. The app set is desktop_flatpak_apps (Bazaar +
+    # Extension Manager + the user's personal GNOME apps); GSConnect itself
+    # stays manual GUI work (see the report above).
+    - name: Check the configured Flatpak remotes
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - "{{ desktop_flatpak_binary }}"
+          - remote-list
+          - --system
+      register: desktop_flatpak_remote_probe
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Record the configured Flatpak remote names
+      ansible.builtin.set_fact:
+        desktop_flatpak_remote_names: >-
+          {{ desktop_flatpak_remote_probe.stdout_lines | default([])
+             | map('split') | map('first') | list }}
+
+    - name: Add the Flathub system remote when missing
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - "{{ desktop_flatpak_binary }}"
+          - remote-add
+          - --system
+          - --if-not-exists
+          - "{{ desktop_flatpak_remote_name }}"
+          - "{{ desktop_flatpak_remote_url }}"
+      changed_when: >-
+        desktop_flatpak_remote_name not in desktop_flatpak_remote_names
+      when: desktop_flatpak_remote_name not in desktop_flatpak_remote_names
+
+    - name: Check the installed system Flatpak apps
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - "{{ desktop_flatpak_binary }}"
+          - list
+          - --system
+          - --app
+          - --columns=application
+      register: desktop_flatpak_app_probe
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Record the installed system Flatpak app ids
+      ansible.builtin.set_fact:
+        desktop_flatpak_installed_apps: >-
+          {{ desktop_flatpak_app_probe.stdout_lines | default([]) | list }}
+
+    - name: Install the desktop Flatpak apps when missing
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        argv:
+          - "{{ desktop_flatpak_binary }}"
+          - install
+          - --system
+          - --noninteractive
+          - "{{ desktop_flatpak_remote_name }}"
+          - "{{ item }}"
+      changed_when: true
+      loop: "{{ desktop_flatpak_apps }}"
+      loop_control:
+        label: "{{ item }}"
+      when: item not in desktop_flatpak_installed_apps

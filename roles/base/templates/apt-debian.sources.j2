@@ -1,0 +1,21 @@
+# Managed by Ansible (roles/base) -- Debian APT sources (deb822, trixie).
+# Binary packages only (no deb-src): this repository builds nothing from
+# source. Changing base_apt_components takes effect on the next run via the
+# "base apt sources changed" handler (apt update).
+#
+# WARNING: this role does NOT delete or edit the classic
+# /etc/apt/sources.list. If that file still carries deb lines for the same
+# suites/components (the trixie installer writes main + non-free-firmware
+# there), APT warns that targets are "configured multiple times". After
+# verifying this file is in place and `apt update` succeeds, remove the
+# duplicated deb lines from /etc/apt/sources.list by hand (see
+# docs/runbook.md, "First run").
+Types: deb
+URIs: {{ base_apt_debian_uri }}
+Suites: {{ base_apt_suites | join(' ') }}
+Components: {{ base_apt_components | join(' ') }}
+
+Types: deb
+URIs: {{ base_apt_security_uri }}
+Suites: {{ base_apt_security_suites | join(' ') }}
+Components: {{ base_apt_components | join(' ') }}

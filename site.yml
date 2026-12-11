@@ -4,6 +4,9 @@
 - name: Prepare nodes and storage prerequisites
   ansible.builtin.import_playbook: plays/base.yml
 
+- name: Prepare the GNOME desktop on the TV nodes
+  ansible.builtin.import_playbook: plays/desktop.yml
+
 - name: Install k3s and the platform charts
   ansible.builtin.import_playbook: plays/k3s.yml
 

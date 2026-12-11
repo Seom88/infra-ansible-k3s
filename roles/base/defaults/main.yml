@@ -17,6 +17,30 @@ base_supported_platforms:
 base_apt_no_recommends: true
 base_apt_no_recommends_file: /etc/apt/apt.conf.d/99norecommends
 
+# Debian trixie APT sources (deb822 /etc/apt/sources.list.d/debian.sources,
+# see vars/Debian.yml for the file path, URIs and suites). The component list
+# is a public switch: the default is the complete set a Debian installer
+# ships — [main, contrib, non-free, non-free-firmware] — kept intact on
+# purpose (user decision, 2026-12-11: "no necesitamos quitar repos";
+# reverting an earlier narrowing to [main, non-free-firmware]). Within
+# that set, non-free-firmware is the component that matters most here:
+# firmware packages such as firmware-intel-graphics and intel-microcode
+# live there and are invisible (apt-cache policy shows no candidate) until
+# the installer or this role enables the component, so without it the
+# desktop role could name the packages yet never install them.
+# contrib/non-free stay enabled as part of the default installer set; we
+# do not remove components/repositories just because no current package
+# needs them. Set base_apt_manage_sources: false to stop managing the
+# file; note there is no removal task, so a previously managed file is
+# then left orphaned on the node. The classic /etc/apt/sources.list is
+# never touched (see the template header and docs/runbook.md).
+base_apt_manage_sources: true
+base_apt_components:
+  - main
+  - contrib
+  - non-free
+  - non-free-firmware
+
 # Keep systemd journal entries across reboots. Without /var/log/journal and
 # Storage=persistent, only the current boot survives, which makes it impossible
 # to diagnose a USB disk that failed during a previous cold boot.

@@ -25,21 +25,52 @@ with the procedure under [Common failures](#common-failures) before rebooting.
 Full AlmaLinux→Debian migration (backup planning → directory restore → Ansible):
 [`migration-almalinux-debian.md`](migration-almalinux-debian.md). The
 `base` role writes the no-recommends APT policy itself; do not pre-install it by
-hand unless you are debugging that task.
+hand unless you are debugging that task. On Debian, `base` also writes the
+deb822 `/etc/apt/sources.list.d/debian.sources` (`main contrib non-free
+non-free-firmware` for trixie/trixie-updates/trixie-security). It deliberately
+does **not** delete the installer's classic `/etc/apt/sources.list`: on
+k3s-01 that file still carries `main non-free-firmware` for the same suites,
+so after the first applying run `apt update` warns that targets are
+"configured multiple times". Verify `debian.sources` is in place and
+`apt-get update` succeeds, then remove the duplicated `deb`/`deb-src` lines
+from `/etc/apt/sources.list` by hand (keep any third-party lines, e.g.
+Tailscale's own file in `sources.list.d/`). The managed `debian.sources` is
+the only Debian source that matters afterwards.
 
 What to expect, in order:
 
 1. Base play (`base` on managed nodes, common firewall included) — mostly `ok`
    on a second run.
-2. k3s play — `k3s_prereqs` + `kernel_modules` + Longhorn prereqs (all on
+2. Desktop play (`desktop` on the `desktop` group, right after base) —
+   GNOME/GDM3 autologin for `seom`, system dconf TV settings, the
+   `1714-1764` GSConnect firewall range and the Flathub/Bazaar bootstrap.
+   The rest of the phone bootstrap is manual, once: configure RDP over SSH
+   (`grdctl`), connect RDP from a laptop, install GSConnect from
+   extensions.gnome.org in Extension Manager and accept the phone pairing.
+   **Never** install the Debian `gnome-shell-extension-gsconnect` package
+   alongside the web install — both share the same UUID and conflict.
+   Expect the first input event after a GSConnect reconnect to be lost
+   (press twice; upstream GSConnect issue #1836). If the desktop play dies
+   in the firewalld task with `org.freedesktop.DBus.Error.NoReply` and
+   every `firewall-cmd` times out, firewalld itself is hung (on k3s-01:
+   NetworkManager's first start enumerated 81 LXD `lxc*` veths and flooded
+   it with per-interface zone changes): `systemctl restart firewalld`,
+   verify with `firewall-cmd --state`, then re-run the play — the role now
+   deploys the NM `unmanaged-devices` drop-in before installing packages
+   and restarts NM, so the flood cannot recur.
+   After the desktop play, verify the Mission Center host deps (the app
+   itself stays a manual Flatpak install): `command -v nethogs; getcap
+   $(readlink -f $(command -v nethogs)); sensors` — the M920q may expose no
+   fan (`/sys/class/hwmon/*/fan*_input` empty) even after detection.
+3. k3s play — `k3s_prereqs` + `kernel_modules` + Longhorn prereqs (all on
    `k3s_cluster`, before the server), then k3s server + agents — the upstream
    collection reports the cluster coming up.
-3. Cilium — preflight fails early if helm/kubeconfig are missing.
-4. Longhorn prereqs — may stop with **reboot required** if kernel modules are missing
+4. Cilium — preflight fails early if helm/kubeconfig are missing.
+5. Longhorn prereqs — may stop with **reboot required** if kernel modules are missing
    for the running kernel.
-5. Argo CD — installs last, `wait` up to 900 s.
-6. Virtualization play (`cockpit` on hypervisors, own `9090` rule).
-7. Power play (`scheduled_shutdown` on the server) — arms the nightly
+6. Argo CD — installs last, `wait` up to 900 s.
+7. Virtualization play (`cockpit` on hypervisors, own `9090` rule).
+8. Power play (`scheduled_shutdown` on the server) — arms the nightly
    `scheduled_shutdown_calendar` from `inventory/group_vars/server.yml`
    `America/Bogota` power-off; see [Nightly power-off](#nightly-power-off).
 
@@ -460,7 +491,7 @@ nothing in the repo brings the node back.
 ```bash
 # what is armed, and when it fires next
 systemctl list-timers scheduled-shutdown.timer
-systemd-analyze calendar "*-*-* 20:00:00 America/Bogota"
+systemd-analyze calendar "*-*-* 22:00:00 America/Bogota"
 
 # cancel tonight without touching the repo
 sudo systemctl stop scheduled-shutdown.timer

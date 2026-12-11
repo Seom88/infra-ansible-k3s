@@ -177,7 +177,7 @@ failed `EXIT=4` "no vault secrets found" and touched nothing. If a role reports
       Argo CD release ok, rancher-webhook endpoints healthy.
 - [x] Full `site.yml` complete (ok=207 changed=21 failed=0 skipped=46):
       base → k3s → virtualization → nas → power. The `power` play re-armed
-      `scheduled-shutdown.timer` (enabled+active; next run 2026-12-11 20:00 -05).
+      `scheduled-shutdown.timer` (enabled+active; next run 2026-12-11 22:00 -05).
 - [ ] Verification below (runbook checklist).
 - [ ] Delete interim copies (`/root/home-tmp/`, `/srv/home/`) only on operator OK.
       Backups are deleted by the operator, days later, as rollback.
@@ -424,9 +424,9 @@ Cilium agent `1/1`, 0 restarts):
       (see the Longhorn item above); their next runs Completed.
 
   ![Rancher Cluster Dashboard after the restore: node and deployments Active, control plane green](assets/rancher-cluster-dashboard-after-restore.png)
-- [x] `scheduled-shutdown.timer` re-armed by `plays/power.yml` (20:00
+- [x] `scheduled-shutdown.timer` re-armed by `plays/power.yml` (22:00
       America/Bogota) — verified enabled+active after `site.yml`,
-      `list-timers` next: 2026-12-11 20:00:00 -05.
+      `list-timers` next: 2026-12-11 22:00:00 -05.
 - [x] Storage sanity (2026-12-11): `sdb`–`sdm` `IET VIRTUAL-DISK`
       (`beaf11`…`beaf121`) are the 12 Longhorn volume frontends over iSCSI
       (`iscsiadm`: 12 sessions `iqn.2019-10.io.longhorn:pvc-*`, devices under

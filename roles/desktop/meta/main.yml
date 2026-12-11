@@ -1,0 +1,31 @@
+galaxy_info:
+  role_name: desktop
+  namespace: infra_k3s
+  author: infra-k3s
+  description: >-
+    GNOME desktop on a Debian 13 TV node, controlled from the phone:
+    installs an explicit minimal GNOME package set (no gnome-core/gnome-
+    software metapackages, no kdeconnect daemon, no Debian GSConnect
+    package), guarantees the seom session user, enables GDM3 autologin for
+    it, applies TV session settings through a system dconf keyfile (screen
+    lock on idle on purpose, no system suspend, optional integer/fractional
+    scaling), opens the GSConnect/KDE Connect port range in firewalld and
+    bootstraps Flatpak with Bazaar and Extension Manager. Installing the
+    web GSConnect extension and pairing the phone stay manual GUI steps.
+    Debian 13 (trixie) only.
+  license: MIT
+  min_ansible_version: "2.19"
+  platforms:
+    - name: Debian
+      versions:
+        - "all"  # Debian 13 (trixie); galaxy schema predates 13
+  galaxy_tags:
+    - debian
+    - trixie
+    - gnome
+    - gdm3
+    - desktop
+    - flatpak
+    - gsconnect
+
+dependencies: []

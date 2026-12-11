@@ -1,0 +1,11 @@
+# Prerequisite when run standalone: plays/base.yml must already have run on
+# the host (it enables the non-free-firmware component the Intel
+# firmware/microcode packages need, and installs firewalld/python3-firewall).
+# site.yml already guarantees the base -> desktop order.
+- name: Prepare the GNOME desktop on the TV nodes
+  hosts: desktop
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: desktop

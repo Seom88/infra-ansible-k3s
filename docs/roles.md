@@ -1,8 +1,8 @@
 # Roles
 
 Per-role reference: what each role consumes, what it does, and which asserts fail loudly.
-Play order is defined in [`../site.yml`](../site.yml) — six `import_playbook`
-entries (`preflight`, `base`, `k3s`, `virtualization`, `nas`, `power`), one play per
+Play order is defined in [`../site.yml`](../site.yml) — seven `import_playbook`
+entries (`preflight`, `base`, `desktop`, `k3s`, `virtualization`, `nas`, `power`), one play per
 function in [`../plays/`](../plays/). Shared tunables live in
 [`../inventory/group_vars/`](../inventory/group_vars/) and per-node data in
 [`../inventory/host_vars/`](../inventory/host_vars/); the layering rules are in
@@ -11,7 +11,8 @@ function in [`../plays/`](../plays/). Shared tunables live in
 Order on the wire:
 
 ```
-preflight → base → k3s (k3s_prereqs → kernel_modules → longhorn_prereqs
+preflight → base → desktop (desktop)
+            → k3s (k3s_prereqs → kernel_modules → longhorn_prereqs
             → k3s server → k3s agents → cilium → argocd)
             → virtualization (cockpit → usb_autosuspend)
             → nas (rustfs)
@@ -20,7 +21,7 @@ preflight → base → k3s (k3s_prereqs → kernel_modules → longhorn_prereqs
 
 Firewall model: **no single firewall role.** `base` owns only the common
 firewall (daemon running, Tailscale port/interface, masquerade); every other
-rule lives in the role that needs it (`k3s_prereqs`, `cockpit`). A future
+rule lives in the role that needs it (`k3s_prereqs`, `cockpit`, `desktop`). A future
 docker-only node would get `base` + its own role and zero k3s packages.
 
 ---
@@ -37,6 +38,7 @@ managed node — generic only, no k3s payload.
 | **OS data** | `vars/RedHat.yml` and `vars/Debian.yml` hold the per-family implementation: package names, kdump package/service/config, GRUB paths and the kdump status command; `defaults/main.yml` stays the public API |
 | **Installs** | EL: `curl`, `tar`, `git`; Debian: `curl`, `ca-certificates`, `tar`, `git`, `firewalld`, `python3-firewall`, `chrony`, `iptables`, `kmod`, `python3-apt` |
 | **APT policy** | on Debian, writes `/etc/apt/apt.conf.d/99norecommends` with `APT::Install-Recommends "false";` and `APT::Install-Suggests "false";` before the first package transaction, then refreshes the cache; `python3-apt` is bootstrapped explicitly when a minimal image omits it (and every optional package the stack needs is named in `vars/Debian.yml`) |
+| **APT sources** | on Debian, writes the deb822 `/etc/apt/sources.list.d/debian.sources` (template `apt-debian.sources.j2`, binary only) for `trixie` + `trixie-updates` on `deb.debian.org` and `trixie-security` on `security.debian.org`, with `base_apt_components` (default `main contrib non-free non-free-firmware` — the complete set a Debian installer ships, kept intact by user decision: "no necesitamos quitar repos"; within it, `non-free-firmware` is what makes e.g. `firmware-intel-graphics`/`intel-microcode` installable at all). A template is used instead of `ansible.builtin.deb822_repository` because that module needs `python3-debian` on the target, which this role otherwise does not depend on. A change notifies `base apt sources changed` (forced `apt update` handler, flushed after the python3-apt bootstrap/cache refresh and before the first install via the apt/package module; the raw python3-apt bootstrap may run before that flush, which is harmless — the sources file is already on disk). The classic `/etc/apt/sources.list` is **never** deleted or edited: if the installer file still carries the same suites, APT warns about duplicated targets until the operator removes those lines by hand (see [`runbook.md`](runbook.md) first run). Opt out with `base_apt_manage_sources: false` (no removal task: a previously managed `debian.sources` is then left orphaned on the node) |
 | **Journal** | keeps `/var/log/journal` and `Storage=persistent` via `base_journald_persistent` / `base_journald_storage`; handler restarts `systemd-journald` only when the drop-in or directory changes |
 | **Verifies** | cgroup v2 marker `/sys/fs/cgroup/cgroup.controllers`; records SELinux status as a fact for later roles |
 | **Common firewall** | ensures the firewall daemon (`firewalld` service) is running; opens `41641/udp` (Tailscale) in `base_firewall_zone` (`public`); trusts `tailscale0` by interface; masquerade on; validates with `firewall-cmd --check-config` before reload |
@@ -150,6 +152,97 @@ image. Debian's `dracut` package Conflicts with `initramfs-tools`, but
 `/etc/initramfs-tools/initramfs.conf` from `initramfs-tools-core` (only a
 Recommends of `kdump-tools`). The role checks both files before and after the
 package transaction and never purges `initramfs-tools-core`.
+
+## `desktop`
+
+**Purpose:** GNOME desktop on a Debian 13 TV, driven from the phone — no
+keyboard/mouse. Decision record: [`../odd/tasks/debian-phase-2-desktop.md`](../odd/tasks/debian-phase-2-desktop.md).
+
+| | |
+| --- | --- |
+| **Runs on** | `desktop` (`plays/desktop.yml`, right after `base` so firewalld and the no-recommends APT policy exist first), gated by `desktop_role_enabled` (default **true**: the play + group already limit scope, the `cockpit` pattern; `false` opts a desktop host out). Run standalone, `plays/desktop.yml` requires `plays/base.yml` to have run first on the host (non-free-firmware component for the Intel firmware/microcode + firewalld/`python3-firewall`); `site.yml` already guarantees that base → desktop order |
+| **Platform** | Debian 13 (trixie) only: asserts `os_family == Debian` and major `13` before loading `vars/Debian.yml`; no `RedHat.yml` ships |
+| **Session user** | `desktop_session_user` (default `seom`, never the `alpha` admin/Ansible user). The role guarantees the account (`desktop_create_session_user`, default `true`, home + system default shell, no password managed); with creation off and the user missing it fails loud **before** touching `daemon.conf` |
+| **Autologin** | template → `/etc/gdm3/daemon.conf` (`AutomaticLoginEnable=true` + `AutomaticLogin=<user>`, lowercase `true` as Debian ships), handler restarts `gdm3.service`. Required so a reboot/power recovery lands in the live session where GSConnect runs; GSConnect does not run in the greeter |
+| **Session settings** | system dconf only (no `gsettings` as the session user): profile `/etc/dconf/profile/user` (`user-db:user` + `system-db:local`) and keyfile `/etc/dconf/db/local.d/00-desktop`, compiled by a `dconf update` handler. Screen lock on idle **enabled on purpose** (`lock-enabled=true`, `lock-delay=uint32 0`, `idle-delay=uint32 {{ desktop_idle_delay }}` default 300 — browser/accounts stay open and the user unlocks from the phone); system suspend off (`sleep-inactive-ac/battery-type='nothing'` — a suspended machine has no network for the phone); `idle-dim=false` |
+| **Scaling** | `desktop_scaling_factor` (uint32 integer, default `0` = automatic / key omitted; `1`=100%, `2`=200% — never set blind before the TV resolution is decided) and `desktop_fractional_scaling` (default `false`; when true the keyfile sets Mutter `experimental-features=['scale-monitor-framebuffer']`, still experimental on Mutter 48) |
+| **Firewall** | owns its rule: opens `1714-1764/tcp` + `1714-1764/udp` (GSConnect/KDE Connect: base 1716, transfers 1739-1764, legacy 1714-1715) in `desktop_firewall_zone` (defaults to `base_firewall_zone`), explicit range loop like `k3s_prereqs`, gated on `base_firewall_enabled`; just before the rule it ensures `firewalld` enabled+started (the `base` pattern, same gate) as a cheap defence — that does **not** revive an already hung daemon (manual `systemctl restart firewalld`, see the runbook) |
+| **NetworkManager** | no enable task: the trixie `network-manager` postinst (`dh_installsystemd`) enables and starts `NetworkManager.service` on fresh install. Its shipped config (`plugins=ifupdown,keyfile`, `managed=false`) leaves the cilium role's static `eno1` in `/etc/network/interfaces` unmanaged — NetworkManager never steals the k3s interface. But `managed=false` is ifupdown-only: the role also deploys `/etc/NetworkManager/conf.d/10-unmanaged.conf` (`[keyfile] unmanaged-devices=…`, from `desktop_networkmanager_unmanaged_interfaces`, default `lxc*`/`cilium_*`/`podman0`/`veth*`) **before** the package task and flushes the restart handler right after it, so NM's first start never enumerates the LXD/Cilium veths — on k3s-01 it did (81 `lxc*`), flooded firewalld with per-interface zone changes and hung it at 100% CPU (`org.freedesktop.DBus.Error.NoReply` in the firewall task) |
+| **Mission Center host deps** | the app (`io.missioncenter.MissionCenter`) is a **manual** Flatpak install, deliberately **not** in `desktop_flatpak_apps` (pending the user's decision); only its host deps are declared. After the packages, root tasks (the play's `become`; `seom` is not an admin and no `pkexec` is added, so the app's own GUI setup cannot elevate): `getcap`-probe-gated `setcap cap_net_admin,cap_net_raw,cap_dac_read_search,cap_sys_ptrace+pe` on the real `/usr/sbin/nethogs` (re-applied after dpkg upgrades drop the caps; probe-first keeps re-runs `ok`), one-shot `sensors-detect --auto` guarded by the role's own marker `/var/lib/desktop/.sensors-detect.done` or the script's `/etc/modprobe.d/lm_sensors.conf` (either counts as done — the script writes no conf when it finds no new modules, so the conf alone cannot guard it; a real run leaves the marker, a pre-existing conf also gets the marker without re-detecting), and an idempotent `/usr/local/bin/nethogs` symlink (`force=false`) so the bare name resolves in the GDM session PATH even without `/usr/sbin`. Magpie runs `nethogs -v 2 -C` on the host via `flatpak-spawn --host` and reads fans from `/sys/class/hwmon` directly (lm-sensors is only for `sensors-detect`; `libcap2-bin` is named for the `getcap`/`setcap` binaries) |
+
+**Packages** (`vars/Debian.yml`, every one named — `base` disables recommends/suggests):
+`gnome-shell`, `gdm3`, `gnome-session`, `gnome-settings-daemon`,
+`gnome-control-center`, `xdg-desktop-portal-gnome`, `nautilus`, `flatpak`,
+plus the ones Debian only Recommends/Suggests or never declares:
+`gnome-remote-desktop` (only a Recommends of `gnome-shell`; the RDP/grdctl
+bootstrap for keyboard-less pairing), `gnome-keyring` (only a Suggests of
+`gnome-session`), `libpam-gnome-keyring` (only a Recommends of
+`gnome-keyring` and a Suggests of `gdm3`; PAM unlock of the keyring at
+autologin, harmless if it never applies), `openssl` (not declared by GSConnect at all — it shells
+out to the binary for its TLS certificate), `dconf-cli` (provides
+`/usr/bin/dconf` for the handler; the guaranteed `dconf-service` ships only
+the D-Bus service), `network-manager` (the daemon itself is in no `Depends`
+of the stack — Shell/settings/Control Center only `Depends` on the `libnm0`
+client library, the daemon only arrives via Recommends — so under
+no-recommends the first real session reported "NetworkManager not running";
+named explicitly 2026-12-11), `wpasupplicant` and `wireless-regdb` (both
+only Recommends of `network-manager`; Wi-Fi supplicant backend and regulatory
+database) and `bluez` (Bluetooth daemon: the GNOME Bluetooth libraries are
+guaranteed transitively but trixie has no `gnome-bluetooth` package and no
+daemon in the Depends closure — `gnome-bluetooth-sendto`, a Recommends of
+Control Center, Depends on `bluez`; `blueman` deliberately not named), `unzip`
+(only a Recommends of `gnome-shell`; the Shell itself executes it to extract
+any extension zip downloaded from extensions.gnome.org — Extension Manager
+only calls `InstallRemoteExtension` over D-Bus and the host Shell does the
+extraction, so without it installing GSConnect web v74 fails on a minimal
+no-recommends Debian, via Extension Manager and via the browser) and
+`gnome-browser-connector` (only a Recommends of `gnome-shell`; provides the
+`/usr/bin/gnome-browser-connector-host` native-messaging host for installing
+from the browser — not needed for the Extension Manager path, named to keep
+the browser path working too), and the verified Intel set for k3s-01
+(`firmware-intel-graphics` + `intel-microcode`, both `non-free-firmware` —
+already present on the node (presumably from the installer; not reinstalled by Ansible), named so a minimal reinstall
+and microcode updates do not depend on installer leftovers; they need the
+component `base` guarantees;
+`intel-media-va-driver`, the iHD VA-API driver for Broadwell/GEN8 and later —
+this node is a Coffee Lake i7-8700T / UHD 630, GEN9, so `i965-va-driver`,
+the pre-Broadwell driver, is deliberately **not** named; plus `vainfo` as the
+cheap main diagnostic that the iHD driver loads), and `nethogs` +
+`lm-sensors` + `libcap2-bin` (host dependencies of the manually installed
+Mission Center Flatpak — **not** a `desktop_flatpak_apps` entry: Magpie execs
+`nethogs` on the host for per-process network and reads fans from
+`/sys/class/hwmon`; lm-sensors is only for `sensors-detect`; `libcap2-bin`
+provides the `getcap`/`setcap` the role's probe/setcap steps run — in no
+Depends of `nethogs`/`lm-sensors` in trixie, arriving de facto via `iproute2`
+on a base install, named explicitly like `openssl`/`unzip`; the root
+`setcap` + `sensors-detect` setup lives in the tasks because `seom` is not an
+admin).
+Guaranteed transitives (`gnome-session-bin`, `libmutter-16-0` +
+`mutter-common`/`mutter-common-bin` — the binary `mutter` package itself is
+**not** in the Depends closure — `libgdm1`, `xwayland`, `upower` (Depends of
+`gnome-session-bin`), `pipewire` + `wireplumber` (Depends of
+`gnome-remote-desktop`), …) are not named. **Never** installed: `gnome` /
+`gnome-core` metapackages, `gnome-software` (Flatpak + Bazaar is the store),
+the `kdeconnect` daemon (incompatible with GSConnect), the Debian
+`gnome-shell-extension-gsconnect` package (v62, same UUID as the web install),
+`modemmanager` (WWAN only), `geoclue-2.0` (location; nothing on a
+keyboard-less TV needs it), `avahi-daemon` (GSConnect discovers the phone via
+its own UDP broadcast, no mDNS), `ibus` (input arrives via GSConnect's
+RemoteDesktop injection from the phone) and `network-manager-gnome` /
+nm-applet (Shell and Control Center talk to NetworkManager over D-Bus
+directly; the applet is a legacy tray).
+
+**Flatpak.** The role registers the Flathub **system** remote and installs
+`desktop_flatpak_apps` via the CLI (probes first, mutate only when missing —
+no core module exists): `io.github.kolunmi.Bazaar` (the store) +
+`com.mattjakeman.ExtensionManager`, plus the desktop user's personal GNOME
+app set (the `org.gnome.*` apps listed in `defaults/main.yml`, every id
+verified against Flathub — Bazaar stays the store, this is just the user's
+app set installed up front). Everything
+after that is manual GUI work, deliberately outside Ansible: configure RDP
+(`grdctl`) over SSH, install GSConnect from extensions.gnome.org (web build)
+in Extension Manager over RDP, and accept the phone pairing. First input
+after a GSConnect reconnect may be lost — press twice (GSConnect #1836).
 
 ## `k3s_prereqs`
 
@@ -297,7 +390,7 @@ manager and `open-iscsi`'s `iscsid` unit.
   internal implementation loaded with `include_vars` (it wins over inventory). Both
   `RedHat.yml` (EL9/10) and `Debian.yml` (Debian 13) ship for every role with
   OS-specific logic: `base`, `k3s_prereqs`, `longhorn_prereqs`, `cockpit`, `rustfs`.
-  `tpm_unlock` is Debian 13 only and ships only `vars/Debian.yml`.
+  `tpm_unlock` and `desktop` are Debian 13 only and ship only `vars/Debian.yml`.
 - **No implicit Debian dependencies:** `base` disables APT recommends/suggests
   (`/etc/apt/apt.conf.d/99norecommends`). If a role needs a component that Debian
   only ships as a `Recommends` (Cockpit modules, QEMU/storage drivers, Podman's
@@ -379,7 +472,7 @@ of the daily cycle.
 | **Runs on** | `server` (`plays/power.yml`), deliberately not `managed_nodes`, so a standby or docker-only node never inherits the schedule |
 | **Switch** | `scheduled_shutdown_enabled` (default **true**); `false` stops, disables **and removes** both units |
 | **Installs** | `/etc/systemd/system/scheduled-shutdown.service` + `.timer` (`0644`) |
-| **Calendar** | `scheduled_shutdown_calendar` — set in `inventory/group_vars/server.yml` (`*-*-* 20:00:00 America/Bogota`); the role default is empty, and the zone suffix is explicit so the host clock zone is irrelevant |
+| **Calendar** | `scheduled_shutdown_calendar` — set in `inventory/group_vars/server.yml` (`*-*-* 22:00:00 America/Bogota`); the role default is empty, and the zone suffix is explicit so the host clock zone is irrelevant |
 | **Validates** | `systemd-analyze calendar` runs **before** any unit is written: a malformed expression or an unknown zone fails the play instead of arming a wrong timer |
 | **Power-off** | `Type=oneshot` → `/usr/sbin/shutdown -h now "<wall message>"`; graceful, so k3s and libvirt get their stop timeout |
 | **`Persistent=false`** | a missed window is never replayed — `Persistent=true` would power the node off right after a cold start |

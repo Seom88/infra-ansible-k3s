@@ -1,0 +1,22 @@
+---
+# Site policy for the `desktop` group (the TV node). The role defaults in
+# roles/desktop/defaults/main.yml already carry this cluster's choices
+# (session user seom, idle-delay 300, scaling-factor 0 = automatic), so
+# nothing here duplicates them: this file only records group policy and the
+# decisions that are still open. The role is enabled by default; the group
+# itself is the opt-in, so desktop_role_enabled needs no override here.
+
+# TODO(open decision, user): the scheduled 22:00 America/Bogota power-off in
+# inventory/group_vars/server.yml also applies to this host (it is in the
+# server group). Keep it (TV off at night), disable it, or move it for the
+# desktop node? Still armed on purpose until the user decides, before the
+# first real run against k3s-01.
+#
+# TODO(open decision, user): TV resolution / scaling. desktop_scaling_factor
+# stays 0 (automatic) and desktop_fractional_scaling stays false until the
+# panel resolution is confirmed; pin 1/2 or enable fractional scaling here
+# once known.
+#
+# TODO(open decision, user): idle screen-lock timeout. desktop_idle_delay
+# inherits the role default of 300s; override here only if the TV should
+# lock at a different timeout. The lock itself stays enabled.
