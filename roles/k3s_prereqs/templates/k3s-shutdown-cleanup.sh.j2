@@ -1,0 +1,125 @@
+#!/bin/sh
+# Managed by Ansible -- roles/k3s_prereqs/templates/k3s-shutdown-cleanup.sh.j2
+#
+# ExecStopPost= cleanup for the k3s units. Runs after the k3s main process
+# exits. With the stock KillMode=process that leaves containerd shims and
+# containers orphaned in the unit cgroup; at a real system shutdown they
+# must be terminated BEFORE systemd unmounts data filesystems and Longhorn
+# detaches volumes underneath them. Termination is two-wave: workload
+# processes first, then a sync, then the Longhorn instance-manager last
+# (it serves the volume devices the workloads write to; killing it first
+# detaches volumes under active I/O and surfaces as medium errors).
+#
+# On plain restarts (systemctl restart, playbook runs) the script must NOT
+# touch anything: it logs and exits so the new k3s adopts the containers.
+# It only acts when the system itself is stopping, detected two ways and
+# logged either way: `systemctl is-system-running` == stopping, or a
+# shutdown/poweroff/reboot/halt target start job is queued. Always exits 0;
+# the '-' prefix in the drop-in also keeps any failure from failing the unit.
+set -u
+
+log() { logger -t k3s-shutdown-cleanup -- "$*"; }
+unit="${SERVICE_UNIT:-k3s.service}"
+grace={{ k3s_prereqs_shutdown_cleanup_grace }}
+budget={{ k3s_prereqs_shutdown_cleanup_timeout }}
+
+cgroup_path=$(/usr/bin/systemctl show "$unit" -p ControlGroup --value 2>/dev/null || true)
+if [ -z "$cgroup_path" ]; then
+  log "$unit: no ControlGroup reported, nothing to clean up"
+  exit 0
+fi
+procs_file="/sys/fs/cgroup${cgroup_path}/cgroup.procs"
+if [ ! -r "$procs_file" ]; then
+  log "$unit: cgroup $cgroup_path already gone, nothing to clean up"
+  exit 0
+fi
+
+remaining_pids() {
+  # Exclude this script's own PID: ExecStopPost runs inside the unit cgroup.
+  awk -v self="$$" '$1 != self' "$procs_file" 2>/dev/null || true
+}
+count=$(remaining_pids | wc -l | tr -d ' ')
+if [ "$count" = "0" ]; then
+  log "$unit: cgroup empty after stop, nothing to clean up"
+  exit 0
+fi
+
+state=$(/usr/bin/systemctl is-system-running 2>/dev/null || true)
+jobs=$(/usr/bin/systemctl list-jobs --no-legend 2>/dev/null || true)
+stopping=no
+if [ "$state" = "stopping" ]; then
+  stopping=yes
+elif printf '%s\n' "$jobs" | grep -Eq '(shutdown|poweroff|reboot|halt)\.target[[:space:]].*start'; then
+  stopping=yes
+fi
+
+if [ "$stopping" != "yes" ]; then
+  log "$unit: $count process(es) left in cgroup but system is not stopping (state=$state); leaving them for adoption by the new instance"
+  exit 0
+fi
+
+log "$unit: system is stopping (state=$state); $count process(es) left in cgroup $cgroup_path, terminating after ${grace}s grace (two waves; Longhorn instance-manager last)"
+sleep "$grace"
+
+is_protected() {
+  # Longhorn instance-manager and its engine processes serve the volume
+  # devices; they must outlive the containers writing to them and are
+  # terminated in the second wave only.
+  cmdline=$(tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null || true)
+  printf '%s' "$cmdline" | grep -Eq 'instance-manager|longhorn-engine|engine --engine-instance'
+}
+
+term_wave() {
+  # $1 = protected|unprotected: SIGTERM the matching processes, log count.
+  n=0
+  for pid in $(remaining_pids); do
+    if is_protected "$pid"; then p=yes; else p=no; fi
+    if [ "$1" = "protected" ] && [ "$p" = "yes" ]; then
+      kill -TERM "$pid" 2>/dev/null || true; n=$((n + 1))
+    elif [ "$1" = "unprotected" ] && [ "$p" = "no" ]; then
+      kill -TERM "$pid" 2>/dev/null || true; n=$((n + 1))
+    fi
+  done
+  log "$unit: wave $1 SIGTERM sent to $n process(es)"
+}
+
+wait_gone() {
+  # $1 = unprotected|all, $2 = max seconds: poll until no matching process
+  # remains. Sets globals waited/left_count for the caller.
+  waited=0
+  left_count=0
+  while [ "$waited" -lt "$2" ]; do
+    left_count=0
+    for pid in $(remaining_pids); do
+      if [ "$1" = "all" ]; then
+        left_count=$((left_count + 1))
+      elif ! is_protected "$pid"; then
+        left_count=$((left_count + 1))
+      fi
+    done
+    [ "$left_count" = "0" ] && return 0
+    sleep 5
+    waited=$((waited + 5))
+  done
+}
+
+term_wave unprotected
+half=$((budget / 2))
+wait_gone unprotected "$half"
+used=$waited
+log "$unit: wave 1 done after ${used}s; ${left_count} unprotected process(es) left; syncing filesystems before instance-manager termination"
+sync || true
+term_wave protected
+wait_gone all $((budget - used))
+
+count=$(remaining_pids | wc -l | tr -d ' ')
+if [ "$count" = "0" ]; then
+  log "$unit: cgroup empty, clean shutdown"
+  exit 0
+fi
+
+log "$unit: $count process(es) still alive after SIGTERM waves, sending SIGKILL"
+for pid in $(remaining_pids); do
+  kill -KILL "$pid" 2>/dev/null || true
+done
+exit 0

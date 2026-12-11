@@ -1,0 +1,20 @@
+# Managed by Ansible -- roles/k3s_prereqs/templates/k3s-shutdown-ordering.conf.j2
+#
+# Shutdown ordering for the k3s unit. The stock KillMode=process signals only
+# the main process: k3s exits within a second and its containerd shims and
+# containers keep running as orphans, still writing to /mnt/data and Longhorn
+# volumes while systemd unmounts filesystems and detaches devices underneath
+# them. KillMode=control-group is deliberately NOT set: the upstream k3s
+# orchestration role restarts this unit on every playbook run, and
+# control-group would SIGTERM every pod on each restart. Instead
+# ExecStopPost= runs the cleanup script, which only terminates the leftover
+# cgroup processes when the whole system is stopping (poweroff/reboot/halt);
+# on plain restarts it exits immediately and the new k3s adopts the
+# containers. TimeoutStopSec= bounds the whole stop operation.
+{% if k3s_prereqs_shutdown_mounts | length > 0 %}
+[Unit]
+RequiresMountsFor={{ k3s_prereqs_shutdown_mounts | join(' ') }}
+{% endif %}
+[Service]
+TimeoutStopSec={{ k3s_prereqs_shutdown_stop_timeout }}
+ExecStopPost=-{{ k3s_prereqs_shutdown_cleanup_script }}

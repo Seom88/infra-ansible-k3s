@@ -17,3 +17,39 @@ k3s_prereqs_k3s_ports:
 k3s_prereqs_extra_ports: []
 k3s_prereqs_trusted_sources: >-
   {{ [k3s_pod_cidr, k3s_service_cidr] }}
+
+# Shutdown ordering: at poweroff/reboot the k3s unit must stop (and with it
+# kubelet's pod termination) BEFORE systemd unmounts the data mounts and
+# Longhorn detaches its volumes. The stock unit stops in about a second
+# because KillMode=process only signals the main process and orphans the
+# containerd shims and containers, which keep writing while the filesystems
+# are torn down underneath them (systemd.kill(5): clean-up leftovers belong
+# in ExecStopPost=, systemd.service(5)).
+#
+# KillMode=control-group was tried first and reverted: the upstream k3s
+# orchestration role restarts k3s.service on every playbook run, and
+# control-group would SIGTERM the whole cgroup (every pod) on each restart.
+# The stock KillMode=process stays, so restarts stay cheap and containers
+# are adopted by the new k3s. Instead ExecStopPost= runs a cleanup script
+# that only acts when the whole system is stopping (is-system-running or a
+# shutdown/poweroff/reboot/halt target job): it then SIGTERMs whatever
+# processes the dead unit left in its cgroup (workload processes first, a
+# sync, then the Longhorn instance-manager last — it serves the volume
+# devices), bounded well under TimeoutStopSec=. On plain restarts it logs and exits immediately.
+k3s_prereqs_shutdown_units:
+  - k3s.service
+  - k3s-agent.service
+k3s_prereqs_systemd_unit_dir: /etc/systemd/system
+k3s_prereqs_shutdown_dropin_file: 10-shutdown-ordering.conf
+# How long systemd waits for the stop operation at shutdown/restart.
+k3s_prereqs_shutdown_stop_timeout: "600s"
+# Data mounts the k3s unit must order against (RequiresMountsFor). Empty by
+# default so nodes without such a mount are unaffected; set per host, e.g.
+# k3s-01: [/mnt/data]. Must match the mount holding Longhorn data there.
+k3s_prereqs_shutdown_mounts: []
+# ExecStopPost= cleanup script (see header comment). The grace is a short
+# settling delay before SIGTERM; the timeout bounds the wait for the cgroup
+# to empty and must stay below k3s_prereqs_shutdown_stop_timeout.
+k3s_prereqs_shutdown_cleanup_script: /usr/local/lib/k3s-shutdown-cleanup
+k3s_prereqs_shutdown_cleanup_grace: 5
+k3s_prereqs_shutdown_cleanup_timeout: 480

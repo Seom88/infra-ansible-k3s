@@ -109,3 +109,45 @@
             cmd: firewall-cmd --check-config
           register: k3s_prereqs_firewall_check_config
           changed_when: false
+
+    # At shutdown the k3s unit must finish before systemd unmounts the data
+    # mounts; the stock KillMode=process exits in a second and orphans
+    # containerd shims that keep writing during teardown. The drop-in keeps
+    # that cheap restart behaviour and adds an ExecStopPost= cleanup script
+    # that only terminates the orphans when the whole system is stopping.
+    # The drop-in is harmless on a node where one of the two units does not
+    # exist yet.
+    - name: Deploy the k3s shutdown cleanup script
+      ansible.builtin.template:
+        src: k3s-shutdown-cleanup.sh.j2
+        dest: "{{ k3s_prereqs_shutdown_cleanup_script }}"
+        owner: root
+        group: root
+        mode: "0755"
+      notify: "k3s_prereqs systemd unit changed"
+
+    - name: Ensure the k3s shutdown drop-in directories exist
+      ansible.builtin.file:
+        path: "{{ k3s_prereqs_systemd_unit_dir }}/{{ item }}.d"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+      loop: "{{ k3s_prereqs_shutdown_units }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: Deploy the k3s shutdown ordering drop-in
+      ansible.builtin.template:
+        src: k3s-shutdown-ordering.conf.j2
+        dest: "{{ k3s_prereqs_systemd_unit_dir }}/{{ item }}.d/{{ k3s_prereqs_shutdown_dropin_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ k3s_prereqs_shutdown_units }}"
+      loop_control:
+        label: "{{ item }}"
+      notify: "k3s_prereqs systemd unit changed"
+
+    - name: Apply the k3s shutdown drop-in before later plays run
+      ansible.builtin.meta: flush_handlers

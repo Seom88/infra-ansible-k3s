@@ -1,0 +1,5 @@
+---
+- name: Reload systemd units after the k3s shutdown drop-in
+  ansible.builtin.systemd:
+    daemon_reload: true
+  listen: "k3s_prereqs systemd unit changed"
