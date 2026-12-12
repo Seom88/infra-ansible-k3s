@@ -54,12 +54,13 @@
     },
     {
       "customType": "regex",
-      "description": "k3s-ansible collection git tag in requirements.yml",
+      "description": "k3s-ansible collection pinned by commit SHA in requirements.yml: the trailing comment tracks the release, and git-refs resolves tag -> SHA so a Renovate PR bumps both the SHA and the comment",
       "managerFilePatterns": ["/(^|/)requirements\\.yml$/"],
-      "matchStrings": ["k3s\\.orchestration[\\s\\S]*?version:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
-      "datasourceTemplate": "github-tags",
-      "packageNameTemplate": "k3s-io/k3s-ansible",
-      "versioningTemplate": "semver"
+      "matchStrings": ["version:\\s*(?<currentDigest>[0-9a-f]{40})\\s*#\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
+      "datasourceTemplate": "git-refs",
+      "depNameTemplate": "https://github.com/k3s-io/k3s-ansible.git",
+      "versioningTemplate": "semver",
+      "autoReplaceStringTemplate": "version: {{newDigest}}  # {{newValue}}"
     },
     {
       "customType": "regex",
@@ -75,6 +76,14 @@
       "description": "RustFS Tailscale sidecar image tag in role defaults",
       "managerFilePatterns": ["/(^|/)roles\\/rustfs\\/defaults\\/main\\.yml$/"],
       "matchStrings": ["rustfs_tailscale_image:\\s*docker\\.io\\/tailscale\\/tailscale:(?<currentValue>[^\"'\\s]+)"],
+      "datasourceTemplate": "docker",
+      "depNameTemplate": "tailscale/tailscale"
+    },
+    {
+      "customType": "regex",
+      "description": "GitHub runner Tailscale sidecar image tag in role defaults",
+      "managerFilePatterns": ["/(^|/)roles\\/github_runner\\/defaults\\/main\\.yml$/"],
+      "matchStrings": ["github_runner_ts_image_tag:\\s*[\"']?(?<currentValue>v?\\d+(?:\\.\\d+)+)[\"']?"],
       "datasourceTemplate": "docker",
       "depNameTemplate": "tailscale/tailscale"
     },
@@ -107,8 +116,8 @@
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "k3s component: release + ansible collection move together",
-      "matchPackageNames": ["k3s-io/k3s", "k3s-io/k3s-ansible", "k3s.orchestration"],
+      "description": "k3s component",
+      "matchPackageNames": ["k3s-io/k3s"],
       "groupName": "k3s",
       "minimumReleaseAge": "3 days"
     },
@@ -119,7 +128,7 @@
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "RustFS images: digest/tag pinneados, PR revisado a mano antes de mergear (sin automerge)",
+      "description": "RustFS + Tailscale images: digest/tag pinneados (incl. el sidecar del runner), PR revisado a mano antes de mergear (sin automerge)",
       "matchPackageNames": ["rustfs/rustfs", "tailscale/tailscale"],
       "groupName": "rustfs-images",
       "minimumReleaseAge": "3 days"
@@ -162,7 +171,7 @@
       "automergeType": "pr"
     },
     {
-      "description": "Excepción: digests de imágenes RustFS/Tailscale revisados a mano (el digest se prueba contra datos respaldados)",
+      "description": "Excepción: digests de imágenes RustFS/Tailscale revisados a mano (el digest se prueba contra datos respaldados; el sidecar del runner sigue la misma política)",
       "matchPackageNames": ["rustfs/rustfs", "tailscale/tailscale"],
       "automerge": false
     },
@@ -170,6 +179,37 @@
       "description": "Excepción: salto de línea de Kubernetes en k3s (1.36 → 1.37) siempre con ojo humano",
       "matchPackageNames": ["k3s-io/k3s"],
       "matchUpdateTypes": ["minor", "major"],
+      "automerge": false
+    },
+    {
+      "description": "Excepción: k3s patch Z (1.36.5 → 1.36.7) es un upgrade in-place del cluster; PR aparte y merge manual",
+      "matchPackageNames": ["k3s-io/k3s"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "k3s patch (revisión manual)",
+      "groupSlug": "k3s-patch-manual",
+      "automerge": false
+    },
+    {
+      "description": "Excepción: ansible-core/ansible-lint minor cambian el runtime de lint y deploy; PR aparte y merge manual (los patch sí automergean)",
+      "matchPackageNames": ["ansible-core", "ansible-lint"],
+      "matchUpdateTypes": ["minor", "major"],
+      "groupName": "ansible tooling (revisión manual)",
+      "groupSlug": "ansible-tooling-manual",
+      "automerge": false
+    },
+    {
+      "description": "Excepción: colecciones Galaxy minor/major corren como root en los nodos; PR aparte y merge manual (los patch sí automergean)",
+      "matchDatasources": ["galaxy-collection"],
+      "matchUpdateTypes": ["minor", "major"],
+      "groupName": "ansible collections (revisión manual)",
+      "groupSlug": "ansible-collections-manual",
+      "automerge": false
+    },
+    {
+      "description": "Excepción: k3s-ansible collection va pinned por SHA; el PR resuelve tag -> SHA, pero cambia cómo se instala k3s: merge manual",
+      "matchDatasources": ["git-refs"],
+      "groupName": "k3s-ansible collection (revisión manual)",
+      "groupSlug": "k3s-ansible-manual",
       "automerge": false
     }
   ]

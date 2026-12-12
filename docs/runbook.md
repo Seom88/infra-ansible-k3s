@@ -270,7 +270,7 @@ Pinned versions move deliberately — bump one pin at a time, re-run, verify:
 | Gateway API CRDs | `roles/cilium/defaults/main.yml` → `cilium_gateway_api_version` |
 | Argo CD chart | `roles/argocd/defaults/main.yml` → `argocd_chart_version` |
 | helm-diff | `roles/k3s_prereqs/defaults/main.yml` |
-| k3s-orchestration | `requirements.yml` → tag `1.3.0` |
+| k3s-orchestration | `requirements.yml` → commit SHA (tag in the comment) |
 | Helm values | `values/cilium/values.yaml`, `values/argocd/values.yaml` |
 
 Suggested order: **k3s → Cilium (chart, then CRDs) → Argo CD**. After each step run the
@@ -625,8 +625,23 @@ that volume is lost.
 
 Renovate is the only bot allowed to merge without a human, and only after the
 required checks pass. `renovate.json` opts in per update type
-(`patch`/`minor`/`digest`/`pin`); majors, Kubernetes `1.x → 1.y` jumps, and the
-RustFS image digests stay manual by design.
+(`patch`/`minor`/`digest`/`pin`/`pinDigest`), then carves out a manual-review
+group for each thing that changes the cluster's behaviour rather than its
+dependencies:
+
+- **k3s**: patch Z (`1.36.5 → 1.36.7`) is an in-place cluster upgrade, so it
+  gets its own PR and a manual merge; the Kubernetes `1.x → 1.y` jump stays
+  manual too.
+- **Ansible tooling**: `ansible-core`/`ansible-lint` minor bumps change the
+  lint/deploy runtime; patches still automerge.
+- **Galaxy collections**: minor/major run as root on the nodes; patches still
+  automerge.
+- **k3s-ansible collection**: `requirements.yml` pins `k3s.orchestration` by
+  commit SHA and the trailing comment tracks the tag. Renovate's `git-refs`
+  datasource resolves the new tag to its commit, so the PR bumps both the SHA
+  and the comment — but it changes how k3s is installed, so it is manual.
+- **Images**: RustFS/Tailscale digests and the runner's Tailscale sidecar tag
+  stay manual (the digest is validated against backed-up data first).
 
 What GitHub has to enforce (repo settings, not in this repo):
 
