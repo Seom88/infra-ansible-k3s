@@ -27,3 +27,18 @@ on their own `runner-state` volume (not the job workspace), `sudo` inside the
 container is blocked with `no-new-privileges`, and `ci.yml` rebuilds `.venv` and
 the collections from scratch on every deploy. An ephemeral runner is still the
 only real isolation.
+
+## Updating the runner image
+
+Renovate bumps the `FROM` tag in `containers/gh-runner/runner/Dockerfile`, but
+the running container only picks it up when the role is applied:
+
+```bash
+ansible-playbook plays/github_runner.yml --limit aleph
+```
+
+`site.yml` intentionally excludes this play: its `podman-compose down` would
+kill the runner executing the deploy job. Registration survives (`.runner` and
+`.credentials*` live on the `runner-state` volume), so the vault's
+`RUNNER_TOKEN` is only needed if that volume is lost. Details in
+`docs/runbook.md` → "Updating the runner image".

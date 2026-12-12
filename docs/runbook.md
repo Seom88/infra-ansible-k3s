@@ -600,6 +600,51 @@ pattern — while it is off, `deploy` jobs queue; they run when the node boots
 again. GitHub cancels a queued job after 24 h, so re-run
 (`workflow_dispatch`) if a merge went unapplied that long.
 
+### Updating the runner image
+
+Renovate's `dockerfile` manager bumps the `FROM` tag in
+`containers/gh-runner/runner/Dockerfile`, but merging that PR does **not**
+change the running container. `site.yml` deliberately does not include
+`plays/github_runner.yml`: applying it runs `podman-compose down`, which kills
+the very runner executing the deploy job.
+
+So this one is manual — after the PR merges, from a laptop with the vault:
+
+```bash
+ansible-playbook plays/github_runner.yml --limit aleph
+ssh alpha@aleph "sudo podman exec gh-runner_runner_1 ./bin/Runner.Listener --version"
+```
+
+The role copies the new build context and restarts `gh-runner.service`, which
+runs `podman-compose up -d --build`. Do it when no job is running. The
+registration survives: `.runner`/`.credentials*` live on the `runner-state`
+volume, so the (usually expired) `RUNNER_TOKEN` in `.env` is only needed if
+that volume is lost.
+
+## Unattended dependency updates
+
+Renovate is the only bot allowed to merge without a human, and only after the
+required checks pass. `renovate.json` opts in per update type
+(`patch`/`minor`/`digest`/`pin`); majors, Kubernetes `1.x → 1.y` jumps, and the
+RustFS image digests stay manual by design.
+
+What GitHub has to enforce (repo settings, not in this repo):
+
+- **Ruleset on `main`**: require a pull request, require the status checks
+  `ansible-lint + syntax-check` and `renovate config`, block force-push and
+  deletion. **Zero required approvals** — that is what lets Renovate merge on
+  its own. Add `github-actions[bot]`/`renovate[bot]` to the bypass list only if
+  you also allow direct pushes for them; prefer keeping the PR path for both.
+- **Fork workflows**: *Require approval for all outside collaborators*.
+- **`production` environment** (used by the `deploy` job): no required
+  reviewers (it would block unattended deploys), deployment branches limited to
+  `main`, and the `RUSTFS_*` secrets stored as **environment** secrets so they
+  are only exposed to that job.
+
+A merge to `main` triggers the deploy job, so an automated dependency bump is
+applied to the cluster without human hands. That is the trade-off: the only
+gates are the CI checks and `minimumReleaseAge` (3 days).
+
 ## Nightly hygiene
 
 - `git status` — clean tree; `main` is the deliverable.

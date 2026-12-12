@@ -1,8 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", "helpers:pinGitHubActionDigests"],
-  "enabledManagers": ["ansible-galaxy", "custom.regex", "docker", "github-actions", "pip_requirements"],
+  "enabledManagers": ["ansible-galaxy", "custom.regex", "dockerfile", "github-actions", "pip_requirements"],
   "schedule": ["before 6am on Monday"],
+  "platformAutomerge": true,
   "customManagers": [
     {
       "customType": "regex",
@@ -112,7 +113,7 @@
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "Helm CLI: grupo helm-cli (sin automerge por ahora: merge manual hasta que el CI corra Ansible)",
+      "description": "Helm CLI (línea v3 vía get-helm-3): patch/minor entran al automerge general",
       "matchPackageNames": ["helm/helm"],
       "groupName": "helm-cli",
       "minimumReleaseAge": "3 days"
@@ -135,7 +136,7 @@
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "Todas las patch/minor en una sola PR (merge manual, sin automerge hasta que el CI corra Ansible); las major van en PR separada por dep (separateMajorMinor)",
+      "description": "Todas las patch/minor en una sola PR; las major van en PR separada por dep (separateMajorMinor)",
       "matchUpdateTypes": ["patch", "minor"],
       "groupName": "deps patch/minor",
       "groupSlug": "deps-patch-minor",
@@ -153,6 +154,23 @@
       "groupName": "k3s nueva versión de Kubernetes",
       "groupSlug": "k3s-nueva-version-kubernetes",
       "groupSingleUpdates": true
+    },
+    {
+      "description": "Automerge sin manos: patch/minor/digest/pin mergean solos cuando pasan los checks requeridos (branch protection). Las excepciones de abajo lo desactivan.",
+      "matchUpdateTypes": ["patch", "minor", "digest", "pin"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "description": "Excepción: digests de imágenes RustFS/Tailscale revisados a mano (el digest se prueba contra datos respaldados)",
+      "matchPackageNames": ["rustfs/rustfs", "tailscale/tailscale"],
+      "automerge": false
+    },
+    {
+      "description": "Excepción: salto de línea de Kubernetes en k3s (1.36 → 1.37) siempre con ojo humano",
+      "matchPackageNames": ["k3s-io/k3s"],
+      "matchUpdateTypes": ["minor", "major"],
+      "automerge": false
     }
   ]
 }

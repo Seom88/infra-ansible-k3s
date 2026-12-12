@@ -47,6 +47,34 @@ jobs:
       - name: Syntax check playbooks
         run: ansible-playbook site.yml --syntax-check
 
+  # Renovate validates its own config before proposing anything, but a typo in
+  # renovate.json (an invalid manager name, an unknown packageRule option) is
+  # only a log line in the Renovate app: silencio, no hay PRs. This job runs
+  # Renovate's validator, which resolves `extends` presets and checks every
+  # option against the real schema.
+  renovate:
+    name: renovate config
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Validate renovate.json
+        env:
+          # Preset resolution needs a GitHub token; contents:read is enough.
+          RENOVATE_TOKEN: ${{ github.token }}
+        # The official image, not npx: same validator bit-for-bit and no
+        # native-module (re2) surprises from the runner's Node version.
+        run: |
+          docker run --rm \
+            -v "$PWD:/usr/src/app" -w /usr/src/app \
+            -e RENOVATE_TOKEN -e LOG_LEVEL=warn \
+            docker.io/renovate/renovate:45.30.9 \
+            renovate-config-validator
+
   # Real apply on main: validates that merged changes converge on the live
   # cluster. Runs on the self-hosted podman-compose runner inside the tailnet
   # (nodes are only reachable via Tailscale; transport is Tailscale SSH, no
