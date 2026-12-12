@@ -22,7 +22,9 @@ dispatches the `deploy` job here on pushes to `main`.
 2. **Tailnet ACL + SSH rule**: runner advertises `tag:cicd`; `k3s-01` is tagged
    `tag:node`; add an `ssh` rule `tag:cicd → tag:node` users `alpha` (the
    default ACL `tag:cicd → tag:node:*` covers the network path, but Tailscale
-   SSH needs its own `ssh` accept rule).
+   SSH needs its own `ssh` accept rule). Narrow the `acls` entry to `:22` —
+   the runner only needs SSH, and a compromised job inherits the whole node
+   otherwise.
 3. **`alpha` has NOPASSWD sudo** on `k3s-01` (`become=True`).
 4. Secrets in vault: `TS_AUTHKEY`, `RUNNER_TOKEN` (the `github_runner` role
    templates `.env` from them; `.env` is gitignored).

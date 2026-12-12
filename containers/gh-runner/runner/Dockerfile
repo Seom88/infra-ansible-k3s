@@ -14,7 +14,13 @@
 #     volume initializes with runner ownership (config.sh/run.sh write as runner).
 FROM ghcr.io/actions/actions-runner:2.339.0
 
-RUN mkdir -p /home/runner/_work
+# _work: job workspace (named volume, shared with every workflow step).
+# .runner-state: registration material, kept out of the workspace volume.
+# Both are pre-created owned by runner so the volumes initialize with the
+# right ownership (config.sh/run.sh write as runner).
+RUN mkdir -p /home/runner/_work /home/runner/.runner-state \
+ && chown runner:runner /home/runner/_work /home/runner/.runner-state \
+ && chmod 700 /home/runner/.runner-state
 COPY --chown=runner:runner entrypoint.sh /home/runner/entrypoint.sh
 RUN chmod +x /home/runner/entrypoint.sh
 ENTRYPOINT ["/home/runner/entrypoint.sh"]

@@ -36,8 +36,17 @@ services:
       RUNNER_TOKEN: ${RUNNER_TOKEN}
       RUNNER_NAME: {{ github_runner_runner_name }}
       RUNNER_LABELS: {{ github_runner_runner_labels }}
+    # The image ships the `runner` user in the `sudo` group with a NOPASSWD
+    # rule, which would let any workflow step become root inside the container
+    # (and tamper with the runner state it shares a uid with). This blocks
+    # setuid escalation; the runner itself never needs root.
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - runner-work:/home/runner/_work
+      # Registration material (.runner, .credentials*) lives here instead of
+      # in _work so it is not inside the job workspace volume.
+      - runner-state:/home/runner/.runner-state
     # on-failure: the entrypoint exits 0 when config.sh fails (bad token),
     # so a dead token stops the container instead of restart-looping it.
     restart: on-failure
@@ -45,3 +54,4 @@ services:
 volumes:
   ts-state:
   runner-work:
+  runner-state:

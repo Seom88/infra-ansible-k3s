@@ -14,3 +14,16 @@ The role templates `.env` (0600, `no_log`) and `compose.yaml`, copies the
 runner build context, installs a systemd unit, and starts the stack with
 `podman-compose up -d`. Manual reference and tailnet prerequisites:
 `containers/gh-runner/README.md`.
+
+**Security note.** This runner is privileged: it shares the Tailscale sidecar's
+netns, `tag:cicd` may SSH to `tag:node` as `alpha`, and `alpha` has passwordless
+sudo on the k3s host. Any workflow step that runs here is effectively root on
+that host, and `pull_request` runs the PR's own workflow file — so a fork can
+add a job with `runs-on: [self-hosted, homelab]`. Required outside this repo:
+approval for fork PR workflows, a protected `main`, and a `production`
+environment with reviewers for `ci.yml`'s deploy job. The persistent `runner`
+container means state survives between jobs: `.runner`/`.credentials*` are kept
+on their own `runner-state` volume (not the job workspace), `sudo` inside the
+container is blocked with `no-new-privileges`, and `ci.yml` rebuilds `.venv` and
+the collections from scratch on every deploy. An ephemeral runner is still the
+only real isolation.
