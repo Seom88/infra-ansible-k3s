@@ -1,21 +1,28 @@
 collections:
+  # Exact pins, not ranges: these collections are executed on the control node
+  # (the CI runner) and `k3s.orchestration` roles run as root on the cluster
+  # hosts, so an unpinned upgrade is remote code execution. Renovate bumps
+  # these; review the diff instead of resolving a range at deploy time.
   - name: ansible.posix
-    version: ">=2.0.0"
+    version: "==2.2.2"
 
   # modprobe for the kernel modules, plus several utility filters
   - name: community.general
-    version: ">=8.0.0"
+    version: "==14.1.0"
 
   - name: kubernetes.core
-    version: ">=5.0.0"
+    version: "==7.0.0"
 
   # NOTE: ansible.utils filters (e.g. ipwrap, used by the k3s collection
   # on the controller) need the Python library `netaddr` on the CONTROL
   # node. Arch: sudo pacman -S python-netaddr (pip is PEP 668 blocked).
   - name: ansible.utils
-    version: ">=2.0.0"
+    version: "==6.1.1"
 
+  # Installed from git (not Galaxy) because the collection is not published
+  # there. Pinned to the commit behind tag 1.3.0: tags are mutable, commits
+  # are not. Renovate tracks this via the custom regex manager.
   - name: k3s.orchestration
     type: git
     source: https://github.com/k3s-io/k3s-ansible.git
-    version: 1.3.0
+    version: 35b8e149906f6c6aff503c51c9d18eeaba629591  # 1.3.0

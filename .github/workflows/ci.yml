@@ -5,13 +5,23 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Least privilege: neither job needs to write to the repo. Without this block
+# the token inherits the repository default, which may be read/write.
+permissions:
+  contents: read
+
 jobs:
   ansible:
     name: ansible-lint + syntax-check
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # Do not leave the token in .git/config: the deploy job runs on a
+          # persistent self-hosted workspace.
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -35,16 +45,33 @@ jobs:
   # (nodes are only reachable via Tailscale; transport is Tailscale SSH, no
   # SSH keys). Ansible is pinned per job from requirements-ci.txt (Renovate
   # keeps it current) — not system-wide.
+  #
+  # SECURITY: `runs-on: [self-hosted, homelab]` is effectively a root
+  # credential — the runner shares the tailscale sidecar's netns, `tag:cicd`
+  # can SSH to `tag:node` as `alpha`, and `alpha` has NOPASSWD sudo on the k3s
+  # host. A `pull_request` workflow runs the PR's own copy of this file, so a
+  # fork can add its own job with these labels. Therefore, outside this repo:
+  #   - Settings > Actions > General > Fork pull request workflows:
+  #     "Require approval for all outside collaborators".
+  #   - Protect `main` (PR required, review, no force-push).
+  #   - `production` environment with required reviewers; keep the RUSTFS_*
+  #     secrets scoped to that environment, not to the repository.
   deploy:
     name: ansible-playbook site.yml (apply on main)
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: [self-hosted, homelab]
+    # Human gate + environment-scoped secrets (auto-created unprotected if the
+    # environment does not exist yet; configure reviewers in the repo settings).
+    environment: production
     concurrency:
       group: deploy-main
       cancel-in-progress: false
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -52,12 +79,19 @@ jobs:
           python-version: "3.15"
 
       - name: Pinned Ansible in a venv
+        # The workspace lives on a persistent volume, so a previous run could
+        # have left a poisoned venv behind. Recreate it from scratch.
         run: |
+          rm -rf .venv
           python -m venv .venv
           .venv/bin/pip install -r requirements-ci.txt
 
       - name: Install Galaxy collections
-        run: .venv/bin/ansible-galaxy collection install -r requirements.yml
+        # Same reasoning: drop the cached collections and force the exact
+        # versions declared in requirements.yml.
+        run: |
+          rm -rf .ansible/collections
+          .venv/bin/ansible-galaxy collection install -r requirements.yml --force
 
       - name: Apply site.yml
         env:
@@ -65,8 +99,12 @@ jobs:
           RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
           RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
         run: |
-          vars_file=$(mktemp --suffix=.yml)
-          trap 'rm -f "$vars_file"' EXIT
+          # Secrets land in a temp file (0600, per-run dir) instead of argv.
+          # RUNNER_TEMP is wiped by the runner between jobs; the signal traps
+          # shrink the window where a cancelled run leaves the file behind.
+          umask 077
+          vars_file=$(mktemp -p "${RUNNER_TEMP:-/tmp}" --suffix=.yml)
+          trap 'rm -f "$vars_file"' EXIT INT TERM
           python3 -c '
           import json, os
           print(json.dumps({
