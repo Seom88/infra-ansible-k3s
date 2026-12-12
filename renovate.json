@@ -136,6 +136,11 @@
       "groupSingleUpdates": true
     },
     {
+      "description": "k3s: proponer en paralelo el patch de la línea actual (ej. 1.36.5 -> 1.36.7) y el salto de Y (ej. -> 1.37.3) en ramas separadas",
+      "matchPackageNames": ["k3s-io/k3s"],
+      "separateMinorPatch": true
+    },
+    {
       "description": "k3s: el salto de Y de Kubernetes (ej. 1.36 -> 1.37, tratado como major aunque Renovate lo clasifica minor por semver) va en PR separada; los patch Z sí van al grupo patch/minor",
       "matchPackageNames": ["k3s-io/k3s"],
       "matchUpdateTypes": ["minor"],
