@@ -6,14 +6,30 @@ set -eu
 cd /home/runner
 
 # First start: register (needs RUNNER_TOKEN). Restarts: reuse the stored
-# .runner token, no re-registration (token in .env is one-time).
+# registration state, no re-registration (token in .env is one-time).
 # `podman-compose up -d --build` recreates the container when the image
-# changes, wiping the container filesystem — so persist `.runner` on the
-# runner-work volume and restore it before registering.
-if [ ! -f .runner ] && [ -f _work/.runner ]; then
-  cp _work/.runner .runner
+# changes, wiping the container filesystem — so persist `.runner`,
+# `.credentials`, and `.credentials_rsaparams` on the runner-work volume and
+# restore them before checking registration.
+STATE_FILES=".runner .credentials .credentials_rsaparams"
+
+all_persisted=true
+for f in ${STATE_FILES}; do
+  [ -f "_work/${f}" ] || all_persisted=false
+done
+if [ "${all_persisted}" = "true" ]; then
+  for f in ${STATE_FILES}; do
+    [ -f "${f}" ] || cp "_work/${f}" "${f}"
+  done
 fi
-if [ ! -f /home/runner/.runner ]; then
+
+needs_config=false
+for f in ${STATE_FILES}; do
+  [ -f "/home/runner/${f}" ] || needs_config=true
+done
+
+if [ "${needs_config}" = "true" ]; then
+  rm -f ${STATE_FILES}
   ./config.sh \
     --url "${RUNNER_URL}" \
     --token "${RUNNER_TOKEN}" \
@@ -29,7 +45,10 @@ if [ ! -f /home/runner/.runner ]; then
     exit 0
   }
 fi
+
 # Persist for the next recreate (no-op when already in sync).
-cp -f .runner _work/.runner
+for f in ${STATE_FILES}; do
+  cp -f "${f}" "_work/${f}"
+done
 
 exec ./run.sh
