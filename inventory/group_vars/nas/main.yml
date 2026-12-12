@@ -10,6 +10,6 @@ rustfs_enabled: true
 rustfs_data_root: /home/rustfs
 # Pinned 2026-12-10: digest tested against the backed-up data (the :latest
 # image may change format between migrations).
-rustfs_image: docker.io/rustfs/rustfs@sha256:ed9210d6411d77ffceb70d94b964a3cb7d225983368bc25bebe01e995293dcc2
+rustfs_image: docker.io/rustfs/rustfs@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
 rustfs_console_enable: "true"
 rustfs_console_cors_allowed_origins: "*"
