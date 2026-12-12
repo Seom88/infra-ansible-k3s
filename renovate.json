@@ -156,8 +156,8 @@
       "groupSingleUpdates": true
     },
     {
-      "description": "Automerge sin manos: patch/minor/digest/pin mergean solos cuando pasan los checks requeridos (branch protection). Las excepciones de abajo lo desactivan.",
-      "matchUpdateTypes": ["patch", "minor", "digest", "pin"],
+      "description": "Automerge sin manos: patch/minor/digest/pin/pinDigest mergean solos cuando pasan los checks requeridos (branch protection). Ojo: pinDigest (pins de GitHub Actions) es un updateType distinto de pin/digest. Las excepciones de abajo lo desactivan.",
+      "matchUpdateTypes": ["patch", "minor", "digest", "pin", "pinDigest"],
       "automerge": true,
       "automergeType": "pr"
     },
