@@ -81,7 +81,7 @@
       "customType": "regex",
       "description": "RustFS image digest pin in nas group vars (manual review: digest tested against backed-up data)",
       "managerFilePatterns": ["/(^|/)inventory\\/group_vars\\/nas\\/main\\.yml$/"],
-      "matchStrings": ["rustfs_image:\\s*docker\\.io\\/rustfs\\/rustfs@(?<currentDigest>sha256:[a-f0-9]{64})"],
+      "matchStrings": ["rustfs_image:\\s*docker\\.io\\/rustfs\\/rustfs:(?<currentValue>[^\\s@]+)@(?<currentDigest>sha256:[a-f0-9]{64})"],
       "datasourceTemplate": "docker",
       "depNameTemplate": "rustfs/rustfs"
     }
@@ -109,36 +109,31 @@
       "description": "k3s component: release + ansible collection move together",
       "matchPackageNames": ["k3s-io/k3s", "k3s-io/k3s-ansible", "k3s.orchestration"],
       "groupName": "k3s",
-      "minimumReleaseAge": "7 days"
+      "minimumReleaseAge": "3 days"
     },
     {
-      "description": "k3s: solo patches (ej. 1.36.5 -> 1.36.6); los saltos de minor se hacen a mano",
-      "matchPackageNames": ["k3s-io/k3s", "k3s-io/k3s-ansible", "k3s.orchestration"],
-      "matchUpdateTypes": ["minor", "major"],
-      "enabled": false
-    },
-    {
-      "description": "Helm CLI: solo linea v3 via get-helm-3; el salto a v4 es manual",
+      "description": "Helm CLI: grupo helm-cli (sin automerge por ahora: merge manual hasta que el CI corra Ansible)",
       "matchPackageNames": ["helm/helm"],
       "groupName": "helm-cli",
       "minimumReleaseAge": "3 days"
     },
     {
-      "description": "Helm CLI: sin saltos de major automaticos",
-      "matchPackageNames": ["helm/helm"],
-      "matchUpdateTypes": ["major"],
-      "enabled": false
-    },
-    {
       "description": "RustFS images: digest/tag pinneados, PR revisado a mano antes de mergear (sin automerge)",
       "matchPackageNames": ["rustfs/rustfs", "tailscale/tailscale"],
       "groupName": "rustfs-images",
-      "minimumReleaseAge": "7 days"
+      "minimumReleaseAge": "3 days"
     },
     {
       "description": "Ansible Galaxy collections",
       "matchDatasources": ["galaxy-collection"],
       "groupName": "ansible-collections"
+    },
+    {
+      "description": "Todas las patch/minor en una sola PR (merge manual, sin automerge hasta que el CI corra Ansible); las major van en PR separada por dep (separateMajorMinor)",
+      "matchUpdateTypes": ["patch", "minor"],
+      "groupName": "deps patch/minor",
+      "groupSlug": "deps-patch-minor",
+      "groupSingleUpdates": true
     }
   ]
 }
