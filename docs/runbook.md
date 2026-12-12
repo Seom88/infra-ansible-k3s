@@ -567,9 +567,38 @@ and the Tailscale sidecar logged `connection refused` on 127.0.0.1:9000.
 
 The volume is mounted without `:Z`, the container runs with
 `SecurityLabelDisable=true` (it is the only writer), and both units set
-`TimeoutStartSec` to `rustfs_start_timeout` (300 s). Restart `rustfs-ts.service`
-and `rustfs.service` after applying, or reboot to exercise the real boot path.
-Delete stale `*.bak` files in `/etc/containers/systemd`.
+`TimeoutStartSec` to `rustfs_start_timeout` (300 s). Restart `rustfs-ts.service` and `rustfs.service` after applying, or reboot to exercise the real boot path. Delete stale `*.bak` files in `/etc/containers/systemd`.
+
+## Self-hosted runner node
+
+CI's `deploy` job runs on a **self-hosted runner inside the tailnet** — the k3s
+nodes are only reachable via Tailscale, so GitHub-hosted runners cannot apply
+anything. The runner is a podman-compose stack on a separate tailnet node: a
+`tailscale` sidecar plus the `runner` service (`containers/gh-runner/`, managed
+by the `github_runner` role — same sidecar pattern as RustFS). Secrets
+(`TS_AUTHKEY`, `RUNNER_TOKEN`) come from the vault into a gitignored `.env`.
+
+The runner image (`containers/gh-runner/runner/Dockerfile`) is built FROM the
+official `ghcr.io/actions/actions-runner` base (Ubuntu 22.04, .NET runtime +
+ICU included — the old custom image crash-looped without libicu; the official
+base resolves that). Renovate's docker manager bumps the tag. Ansible is not
+baked in: CI provisions it per job from `requirements-ci.txt` (Python 3.15
+venv via `actions/setup-python`).
+
+Transport is **Tailscale SSH** — no SSH keys are mounted anywhere. Prerequisites:
+
+- Tailscale SSH enabled on k3s-01.
+- Tailnet: runner `tag:cicd`, k3s-01 `tag:node`; ssh rule `tag:cicd → tag:node` users `alpha` (ACL `tag:cicd → tag:node:*` already present).
+- `alpha` has NOPASSWD sudo on k3s-01 (Ansible runs with `become: true`).
+
+The deploy job in `ci.yml` runs `site.yml` on every push to `main` (plus
+`workflow_dispatch`), labeled `homelab`, serialized by the `deploy-main`
+concurrency group.
+
+**Nightly power-off caveat:** the runner node follows the nightly power-off
+pattern — while it is off, `deploy` jobs queue; they run when the node boots
+again. GitHub cancels a queued job after 24 h, so re-run
+(`workflow_dispatch`) if a merge went unapplied that long.
 
 ## Nightly hygiene
 

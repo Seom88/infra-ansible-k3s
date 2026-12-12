@@ -1,0 +1,20 @@
+---
+# github_runner_enabled gates the whole role; plays/github_runner.yml runs it
+# against the `ci` group. The secrets (github_runner_ts_authkey,
+# github_runner_token) come from the vault
+# (inventory/group_vars/ci/vault.yml), NEVER from defaults.
+github_runner_enabled: false
+
+github_runner_dir: /opt/gh-runner
+github_runner_packages:
+  - podman
+  - podman-compose
+
+# Stack knobs mirroring containers/gh-runner/.env.example.
+github_runner_ts_image_tag: v1.106.5
+github_runner_hostname: gh-runner
+github_runner_ts_extra_args: --advertise-tags=tag:cicd
+github_runner_url: https://github.com/Seom88/infra-ansible-k3s
+github_runner_runner_name: gh-runner
+github_runner_runner_labels: self-hosted,homelab
+github_runner_runner_image_tag: local

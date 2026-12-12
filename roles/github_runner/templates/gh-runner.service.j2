@@ -1,0 +1,25 @@
+# Managed by Ansible (roles/github_runner/templates/gh-runner.service.j2).
+# `up -d` daemonizes the containers and returns, so the unit stays active via
+# RemainAfterExit; container supervision is compose's restart: policy.
+# --build is required on first start: localhost/gh-runner is a local image,
+# not pullable, and the build context lives at /opt/gh-runner/runner.
+[Unit]
+Description=GitHub Actions self-hosted runner (podman-compose)
+Wants=network-online.target
+After=network-online.target
+# Belt-and-suspenders cap on repeated ExecStart failures; compose's
+# on-failure policy is the primary guard against restart loops.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory={{ github_runner_dir }}
+# podman-compose v1.6 has no --project-directory; WorkingDirectory sets it.
+ExecStart=/usr/bin/podman-compose up -d --build
+ExecStop=/usr/bin/podman-compose down
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

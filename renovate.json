@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended"],
-  "enabledManagers": ["ansible-galaxy", "custom.regex", "github-actions", "pip_requirements"],
+  "enabledManagers": ["ansible-galaxy", "custom.regex", "docker", "github-actions", "pip_requirements"],
   "schedule": ["before 6am on Monday"],
   "customManagers": [
     {
@@ -127,6 +127,12 @@
       "description": "Ansible Galaxy collections",
       "matchDatasources": ["galaxy-collection"],
       "groupName": "ansible-collections"
+    },
+    {
+      "description": "Official GitHub Actions runner image (containers/gh-runner/runner/Dockerfile FROM tag; docker manager bumps it)",
+      "matchPackageNames": ["actions/actions-runner"],
+      "groupName": "actions-runner",
+      "minimumReleaseAge": "3 days"
     },
     {
       "description": "Todas las patch/minor en una sola PR (merge manual, sin automerge hasta que el CI corra Ansible); las major van en PR separada por dep (separateMajorMinor)",

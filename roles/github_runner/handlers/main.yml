@@ -1,0 +1,8 @@
+---
+# Restart on any stack change (Dockerfile/compose/.env/systemd unit) so
+# podman-compose up -d --build rebuilds and the new image takes effect.
+- name: Restart gh-runner
+  ansible.builtin.systemd:
+    name: gh-runner.service
+    state: restarted
+    daemon_reload: true

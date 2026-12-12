@@ -1,3 +1,6 @@
 # CI tooling, pinned for reproducible runs (Renovate keeps these current).
 ansible-core==2.22.1
 ansible-lint==26.11.1
+# ansible.utils filters (used by the k3s collection on the control node) need
+# netaddr at runtime; the venv sidesteps the Arch PEP 668 block. Renovate pins.
+netaddr

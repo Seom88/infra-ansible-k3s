@@ -1,0 +1,46 @@
+# Managed by Ansible (roles/github_runner/templates/compose.yaml.j2); the
+# static reference is containers/gh-runner/compose.yaml. The runner shares the
+# tailscale sidecar's network namespace so it reaches both the tailnet
+# (k3s nodes) and the public internet (GitHub).
+name: gh-runner
+
+services:
+  tailscale:
+    image: docker.io/tailscale/tailscale:{{ github_runner_ts_image_tag }}
+    hostname: {{ github_runner_hostname }}
+    # tailscaled needs /dev/net/tun + NET_ADMIN/NET_RAW to create tailscale0
+    # and program routes under podman (mirrors roles/rustfs rustfs-ts.container).
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun
+    environment:
+      # Secrets resolve from .env (0600, no_log) at runtime, never inlined here.
+      TS_AUTHKEY: ${TS_AUTHKEY}
+      TS_EXTRA_ARGS: {{ github_runner_ts_extra_args }}
+      TS_STATE_DIR: /var/lib/tailscale
+    volumes:
+      - ts-state:/var/lib/tailscale
+    restart: unless-stopped
+
+  runner:
+    build: ./runner
+    image: localhost/gh-runner:{{ github_runner_runner_image_tag }}
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    environment:
+      RUNNER_URL: {{ github_runner_url }}
+      RUNNER_TOKEN: ${RUNNER_TOKEN}
+      RUNNER_NAME: {{ github_runner_runner_name }}
+      RUNNER_LABELS: {{ github_runner_runner_labels }}
+    volumes:
+      - runner-work:/home/runner/_work
+    # on-failure: the entrypoint exits 0 when config.sh fails (bad token),
+    # so a dead token stops the container instead of restart-looping it.
+    restart: on-failure
+
+volumes:
+  ts-state:
+  runner-work:

@@ -1,0 +1,4 @@
+---
+# Enable the github_runner role for the ci group. Secrets (github_runner_ts_authkey,
+# github_runner_token) live in inventory/group_vars/ci/vault.yml (encrypted).
+github_runner_enabled: true

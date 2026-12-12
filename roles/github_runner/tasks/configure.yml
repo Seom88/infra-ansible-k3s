@@ -1,0 +1,88 @@
+---
+- name: Require Tailscale and GitHub runner credentials from Ansible Vault
+  ansible.builtin.assert:
+    that:
+      - github_runner_ts_authkey is defined
+      - github_runner_ts_authkey | string | length > 0
+      - github_runner_token is defined
+      - github_runner_token | string | length > 0
+      - "'\n' not in (github_runner_ts_authkey | string) and '\r' not in (github_runner_ts_authkey | string)"
+      - "'\n' not in (github_runner_token | string) and '\r' not in (github_runner_token | string)"
+    fail_msg: >-
+      Set github_runner_ts_authkey and github_runner_token in the
+      encrypted inventory/group_vars/ci/vault.yml before enabling the
+      GitHub runner.
+
+- name: Install Podman and podman-compose
+  ansible.builtin.package:
+    name: "{{ github_runner_packages }}"
+    state: present
+
+- name: Ensure the runner stack directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ github_runner_dir }}"
+    - "{{ github_runner_dir }}/runner"
+
+# containers/gh-runner/ is the static reference stack; the role templates
+# compose.yaml from templates/compose.yaml.j2 so the deployed stack uses the
+# role's variables. Only the build context is copied verbatim (compose.yaml
+# references it as ./runner, relative to the project directory).
+# Build context lives at the repo root (containers/gh-runner/runner/); resolve
+# it absolutely via role_path (roles/github_runner -> repo root) since `copy`
+# would otherwise look under the role's files/ dir.
+- name: Install the runner build context
+  ansible.builtin.copy:
+    src: "{{ role_path }}/../../containers/gh-runner/runner/{{ item | basename }}"
+    dest: "{{ github_runner_dir }}/runner/{{ item | basename }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - containers/gh-runner/runner/Dockerfile
+    - containers/gh-runner/runner/entrypoint.sh
+  notify: Restart gh-runner
+
+- name: Install the podman-compose stack definition
+  ansible.builtin.template:
+    src: compose.yaml.j2
+    dest: "{{ github_runner_dir }}/compose.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart gh-runner
+
+- name: Install the runner environment file
+  ansible.builtin.template:
+    src: runner.env.j2
+    dest: "{{ github_runner_dir }}/.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  diff: false
+  notify: Restart gh-runner
+
+- name: Install the runner systemd unit
+  ansible.builtin.template:
+    src: gh-runner.service.j2
+    dest: /etc/systemd/system/gh-runner.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart gh-runner
+
+- name: Restart gh-runner if the stack changed
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and restart the runner stack
+  ansible.builtin.systemd:
+    name: gh-runner.service
+    state: restarted
+    enabled: true
+    daemon_reload: true

@@ -1,0 +1,14 @@
+# GitHub Actions runner node: a separate tailnet node, NOT part of the k3s
+# cluster. Before running this play, list the runner host under a `ci` group
+# in inventory/hosts.yml (e.g. `ci: hosts: runner-01:`), set
+# github_runner_enabled: true, and provide github_runner_ts_authkey +
+# github_runner_token in inventory/group_vars/ci/vault.yml. The role deploys
+# the containers/gh-runner/ stack (tailscale sidecar + runner) at
+# /opt/gh-runner.
+- name: Deploy the GitHub Actions runner node
+  hosts: ci
+  become: true
+  gather_facts: true
+
+  roles:
+    - role: github_runner

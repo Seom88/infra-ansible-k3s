@@ -3,6 +3,7 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   ansible:
@@ -28,3 +29,35 @@ jobs:
 
       - name: Syntax check playbooks
         run: ansible-playbook site.yml --syntax-check
+
+  # Real apply on main: validates that merged changes converge on the live
+  # cluster. Runs on the self-hosted podman-compose runner inside the tailnet
+  # (nodes are only reachable via Tailscale; transport is Tailscale SSH, no
+  # SSH keys). Ansible is pinned per job from requirements-ci.txt (Renovate
+  # keeps it current) — not system-wide.
+  deploy:
+    name: ansible-playbook site.yml (apply on main)
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: [self-hosted, homelab]
+    concurrency:
+      group: deploy-main
+      cancel-in-progress: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - name: Pinned Ansible in a venv
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -r requirements-ci.txt
+
+      - name: Install Galaxy collections
+        run: .venv/bin/ansible-galaxy collection install -r requirements.yml
+
+      - name: Apply site.yml
+        run: .venv/bin/ansible-playbook site.yml

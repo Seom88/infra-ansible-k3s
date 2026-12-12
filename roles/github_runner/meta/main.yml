@@ -1,0 +1,18 @@
+---
+galaxy_info:
+  role_name: github_runner
+  namespace: infra_k3s
+  author: infra-k3s
+  description: Run a GitHub Actions self-hosted runner as a podman-compose stack with a Tailscale sidecar.
+  license: MIT
+  min_ansible_version: "2.19"
+  platforms:
+    - name: EL
+      versions:
+        - "9"
+        - "10"
+    - name: Debian
+      versions:
+        - "all"  # Debian 13 (trixie); galaxy schema predates 13
+
+dependencies: []

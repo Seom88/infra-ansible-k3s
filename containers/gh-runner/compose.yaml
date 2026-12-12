@@ -1,0 +1,51 @@
+# Runner node: a separate tailnet node running the GitHub Actions runner.
+#
+# Tailscale SSH handles auth to the k3s nodes — no SSH keys are mounted; the
+# runner reaches `alpha@k3s-01` over the tailnet and ansible.cfg's
+# StrictHostKeyChecking=no absorbs Tailscale's host keys. The runner shares the
+# tailscale sidecar's network namespace (network_mode: service:tailscale) so it
+# reaches both the tailnet (k3s nodes) and the public internet (GitHub).
+#
+# Deploy via the `github_runner` role (templates .env from vault) or manually
+# with `podman-compose up -d` after filling .env. See README.md.
+name: gh-runner
+
+services:
+  tailscale:
+    image: docker.io/tailscale/tailscale:${TS_IMAGE_TAG}
+    hostname: ${TS_HOSTNAME}
+    # tailscaled needs /dev/net/tun + NET_ADMIN/NET_RAW to create tailscale0
+    # and program routes under podman (mirrors roles/rustfs rustfs-ts.container).
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY}
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS}
+      TS_STATE_DIR: /var/lib/tailscale
+    volumes:
+      - ts-state:/var/lib/tailscale
+    restart: unless-stopped
+
+  runner:
+    build: ./runner
+    image: localhost/gh-runner:${RUNNER_IMAGE_TAG}
+    network_mode: service:tailscale
+    depends_on:
+      - tailscale
+    environment:
+      RUNNER_URL: ${RUNNER_URL}
+      RUNNER_TOKEN: ${RUNNER_TOKEN}
+      RUNNER_NAME: ${RUNNER_NAME}
+      RUNNER_LABELS: ${RUNNER_LABELS}
+    volumes:
+      - runner-work:/home/runner/_work
+    # on-failure: the entrypoint exits 0 when config.sh fails (bad token),
+    # so a dead token stops the container instead of restart-looping it.
+    restart: on-failure
+
+volumes:
+  ts-state:
+  runner-work:
