@@ -60,4 +60,19 @@ jobs:
         run: .venv/bin/ansible-galaxy collection install -r requirements.yml
 
       - name: Apply site.yml
-        run: .venv/bin/ansible-playbook site.yml
+        env:
+          RUSTFS_TS_AUTHKEY: ${{ secrets.RUSTFS_TS_AUTHKEY }}
+          RUSTFS_ACCESS_KEY: ${{ secrets.RUSTFS_ACCESS_KEY }}
+          RUSTFS_SECRET_KEY: ${{ secrets.RUSTFS_SECRET_KEY }}
+        run: |
+          vars_file=$(mktemp --suffix=.yml)
+          trap 'rm -f "$vars_file"' EXIT
+          python3 -c '
+          import json, os
+          print(json.dumps({
+              "rustfs_ts_authkey": os.environ["RUSTFS_TS_AUTHKEY"],
+              "rustfs_access_key": os.environ["RUSTFS_ACCESS_KEY"],
+              "rustfs_secret_key": os.environ["RUSTFS_SECRET_KEY"],
+          }))
+          ' > "$vars_file"
+          .venv/bin/ansible-playbook site.yml -e @"$vars_file"
