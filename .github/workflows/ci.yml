@@ -32,10 +32,17 @@ jobs:
         run: pip install -r requirements-ci.txt
 
       - name: Install Galaxy collections
-        run: ansible-galaxy collection install -r requirements.yml
+        # --force: for a git requirement, ansible-galaxy compares
+        # `version` as a semver when the collection is already installed. Our
+        # k3s.orchestration is pinned to a commit SHA, so that path dies with
+        # "Non integer values in LooseVersion ('35b8e14...')". Installing from
+        # scratch skips the comparison and still lands the exact commit.
+        run: ansible-galaxy collection install --force -r requirements.yml
 
       - name: Run ansible-lint
-        run: ansible-lint
+        # --offline: ansible-lint otherwise re-runs the install itself
+        # (with --pre and without --force) and hits the crash above.
+        run: ansible-lint --offline
 
       - name: Syntax check playbooks
         run: ansible-playbook site.yml --syntax-check
