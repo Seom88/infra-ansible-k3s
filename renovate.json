@@ -134,6 +134,14 @@
       "groupName": "deps patch/minor",
       "groupSlug": "deps-patch-minor",
       "groupSingleUpdates": true
+    },
+    {
+      "description": "k3s: el salto de minor Y de Kubernetes (ej. 1.36 -> 1.37) va en PR separada como un major; los patch Z sí van al grupo patch/minor",
+      "matchPackageNames": ["k3s-io/k3s"],
+      "matchUpdateTypes": ["minor"],
+      "groupName": "k3s minor",
+      "groupSlug": "k3s-minor",
+      "groupSingleUpdates": true
     }
   ]
 }
