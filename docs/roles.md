@@ -254,7 +254,7 @@ payload that `base` no longer carries, plus the k3s firewall.
 | **Runs on** | `k3s_cluster` (first in `plays/k3s.yml`, before `kernel_modules` + Longhorn prereqs + `k3s_server`) |
 | **Installs** | `socat` on both families (`vars/RedHat.yml`, `vars/Debian.yml`; k3s/Longhorn-ecosystem troubleshooting only — grep shows no other consumer in this repo) |
 | **Helm** | official `get-helm-3` script → `/usr/local/bin` |
-| **helm-diff plugin** | pinned **3.15.15** — required for `kubernetes.core.helm` idempotency checks; `git` comes from `base` so the plugin clone cannot fail |
+| **helm-diff plugin** | pinned **3.15.16** — required for `kubernetes.core.helm` idempotency checks; `git` comes from `base` so the plugin clone cannot fail |
 | **kernel-modules-extra** | version-pinned on EL10 (`k3s_prereqs_kernel_modules_extra_required_major` in `vars/RedHat.yml`), unversioned fallback elsewhere |
 | **k3s firewall** | `6443/tcp`, `10250/tcp`, `8472/udp`, `4240/tcp`, `80/tcp`, `443/tcp` in `k3s_prereqs_firewall_zone` (defaults to `base_firewall_zone`); pod CIDR `10.42.0.0/16` + service CIDR `10.43.0.0/16` as trusted sources; `k3s_prereqs_extra_ports: []` extension point; validated with `firewall-cmd --check-config` |
 | **Shutdown ordering** | drop-in `10-shutdown-ordering.conf` on `k3s.service` + `k3s-agent.service`: `TimeoutStopSec={{ k3s_prereqs_shutdown_stop_timeout }}` (default `600s`) plus an `ExecStopPost=` cleanup script (`k3s_prereqs_shutdown_cleanup_script`, default `/usr/local/lib/k3s-shutdown-cleanup`) that terminates orphaned containerd-shim processes in two waves (workloads first, a sync, then the Longhorn instance-manager last) **only when the whole system is stopping** (stock `KillMode=process` exits in ~1s and orphans shims that keep writing during teardown; `KillMode=control-group` was rejected because the upstream install role restarts k3s on every run, which would bounce all pods each time); `RequiresMountsFor=` repeats `k3s_prereqs_shutdown_mounts` (default `[]`, set per host e.g. `/mnt/data` on k3s-01) |
@@ -325,10 +325,10 @@ interactive web-consent flow that would hang the playbook.
 
 1. **Preflight:** fail loudly if `helm` or `/etc/rancher/k3s/k3s.yaml` is missing
    ("run the k3s play first") — no half-installed Cilium.
-2. **Gateway API CRDs v1.6.1** (standard channel): `kubectl apply --server-side
+2. **Gateway API CRDs v1.7.0** (standard channel): `kubectl apply --server-side
    --force-conflicts` *before* the chart — Cilium does not ship them, and server-side
    apply makes re-runs converge despite field-manager conflicts.
-3. **Helm release:** chart **1.20.2**, namespace `kube-system`, `wait` 600 s,
+3. **Helm release:** chart **1.20.5**, namespace `kube-system`, `wait` 600 s,
    `history_max: 10`, values loaded from `values/cilium/values.yaml`.
 4. **Tailscale × L7 workaround:** drop-in `90-accept_local.conf`
    (`all.accept_local=0`, `lxc*.accept_local=1`) for
@@ -372,7 +372,7 @@ manager and `open-iscsi`'s `iscsid` unit.
 | --- | --- |
 | **Runs on** | first server |
 | **Preflight** | same fail-loud helm/kubeconfig check as `cilium` |
-| **Helm release** | chart **10.9.2** (`argoproj.github.io/argo-helm`), namespace `argocd`, `wait` 900 s, values from `values/argocd/values.yaml` |
+| **Helm release** | chart **10.20.6** (`argoproj.github.io/argo-helm`), namespace `argocd`, `wait` 900 s, values from `values/argocd/values.yaml` |
 | **Prod shape (HA)** | controller ×2; server + repoServer HPA `minReplicas: 2`; applicationSet ×2 |
 | **Dev overlay** | `values/argocd/values-dev.yaml`: 1+1+1 with resource limits for an 8 GiB node |
 | **Health** | custom **Lua** checks: `Application` wave-policy labels (`healthy`/`sync-only`), `ClusterSecretStore`/`ExternalSecret`, `Prometheus` |

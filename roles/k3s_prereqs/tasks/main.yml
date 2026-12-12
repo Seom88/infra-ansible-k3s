@@ -18,16 +18,25 @@
       failed_when: false
       check_mode: false
 
+    - name: Record the installed Helm CLI version
+      ansible.builtin.set_fact:
+        k3s_prereqs_helm_installed_version: >-
+          {{ (k3s_prereqs_helm_probe.stdout | regex_search('v[0-9]+\\.[0-9]+\\.[0-9]+')) or '' }}
+
     - name: Download the official Helm installer script
       ansible.builtin.get_url:
         url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
         dest: /tmp/get-helm-3
         mode: "0755"
-      when: k3s_prereqs_helm_probe.rc != 0
+      when: >-
+        k3s_prereqs_helm_probe.rc != 0
+        or k3s_prereqs_helm_installed_version != k3s_prereqs_helm_version
 
-    - name: Install the Helm CLI
-      ansible.builtin.command: bash /tmp/get-helm-3
-      when: k3s_prereqs_helm_probe.rc != 0
+    - name: Install the Helm CLI pinned to the role version
+      ansible.builtin.command: bash /tmp/get-helm-3 --version {{ k3s_prereqs_helm_version }}
+      when: >-
+        k3s_prereqs_helm_probe.rc != 0
+        or k3s_prereqs_helm_installed_version != k3s_prereqs_helm_version
       changed_when: true
 
     # kubernetes.core.helm degrades its idempotency check without helm-diff installed.

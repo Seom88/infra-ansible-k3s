@@ -9,7 +9,7 @@ Install Tailscale and join the tailnet on the node first — `base` asserts the
 daemon is already `Running` and refuses to continue without it.
 
 ```bash
-ansible-galaxy collection install -r requirements.yml   # k3s.orchestration tag 1.2.2
+ansible-galaxy collection install -r requirements.yml   # k3s.orchestration tag 1.3.0
 $EDITOR inventory/hosts.yml                             # ansible_host + ansible_user per node
 ansible-playbook site.yml --syntax-check
 ansible-playbook site.yml
@@ -89,7 +89,7 @@ ansible-lint                                # production profile (.ansible-lint)
 
 An idempotency violation (a task flipping `changed` on every run) is a **bug**: check
 `changed_when` on Helm tasks and the pinned `helm-diff` plugin
-(`helm plugin list` → `helm-diff 3.15.15`).
+(`helm plugin list` → `helm-diff 3.15.16`).
 
 ## Verification checklist
 
@@ -256,7 +256,7 @@ Remember the port-forward pattern: port-forwards target `8080/8083/8082`, **not*
 
 ### Helm task reports `changed` every run
 
-1. `helm plugin list` → confirm `helm-diff 3.15.15`.
+1. `helm plugin list` → confirm `helm-diff 3.15.16`.
 2. Inspect the task's `changed_when` — it must key off the diff, not task success.
 
 ## Upgrades
@@ -270,7 +270,7 @@ Pinned versions move deliberately — bump one pin at a time, re-run, verify:
 | Gateway API CRDs | `roles/cilium/defaults/main.yml` → `cilium_gateway_api_version` |
 | Argo CD chart | `roles/argocd/defaults/main.yml` → `argocd_chart_version` |
 | helm-diff | `roles/k3s_prereqs/defaults/main.yml` |
-| k3s-orchestration | `requirements.yml` → tag `1.2.2` |
+| k3s-orchestration | `requirements.yml` → tag `1.3.0` |
 | Helm values | `values/cilium/values.yaml`, `values/argocd/values.yaml` |
 
 Suggested order: **k3s → Cilium (chart, then CRDs) → Argo CD**. After each step run the

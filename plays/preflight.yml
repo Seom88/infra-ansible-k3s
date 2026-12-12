@@ -9,9 +9,9 @@
     - name: Require an ansible-core version this repository supports
       ansible.builtin.assert:
         that:
-          - ansible_version.full is version('2.15', '>=')
+          - ansible_version.full is version('2.19', '>=')
         fail_msg: >-
-          This repository needs ansible-core 2.15 or newer. This control node
+          This repository needs ansible-core 2.19 or newer. This control node
           runs {{ ansible_version.full }}; upgrade ansible before running the
           playbook. No managed node has been contacted.
 

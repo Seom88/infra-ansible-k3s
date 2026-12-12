@@ -15,7 +15,7 @@ reference, [`runbook.md`](runbook.md) for day-2 operations.
         │ become      │   3. desktop: GNOME on desktop group       │
         │ pipelining  │   4. k3s play on k3s_cluster: k3s_prereqs  │
         └────────────►│      → kernel_modules → longhorn_prereqs   │
-                      │      → k3s server (k3s.orchestration 1.2.2)│
+                      │      → k3s server (k3s.orchestration 1.3.0)│
                       │      → k3s agents → Cilium → Argo CD       │
                       │   5. virtualization: cockpit on hypervisors│
                       │   6. nas: RustFS                            │
@@ -27,7 +27,7 @@ reference, [`runbook.md`](runbook.md) for day-2 operations.
                  │          ansible_host = Tailscale IP           │
                  │          100.96.189.24)                       │
                  │                                                │
-                 │  k3s server ──── Cilium 1.20.2 ──── Argo CD    │
+                 │  k3s server ──── Cilium 1.20.5 ──── Argo CD    │
                  │  (cluster-init,    (kube-proxy replacement,    │
                  │   secrets-enc,      Gateway API, Hubble,       │
                  │   no traefik)        L7 policies)              │
@@ -143,7 +143,7 @@ if the upstream fix lands and is backported to the pinned chart, the drop-in can
 ### Gateway API
 
 Cilium does not ship Gateway API CRDs. `roles/cilium` applies the **standard channel
-CRDs v1.6.1** with `kubectl apply --server-side --force-conflicts` *before* the Helm
+CRDs v1.7.0** with `kubectl apply --server-side --force-conflicts` *before* the Helm
 release, so `gatewayAPI.enabled` never races a missing CRD, and re-runs converge despite
 field-manager conflicts from previous installs.
 

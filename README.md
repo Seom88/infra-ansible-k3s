@@ -1,9 +1,9 @@
 # infra-ansible-k3s
 
-![Ansible](https://img.shields.io/badge/Ansible-%E2%89%A52.15-EE0000?logo=ansible&logoColor=white)
+![Ansible](https://img.shields.io/badge/Ansible-%E2%89%A52.19-EE0000?logo=ansible&logoColor=white)
 ![k3s](https://img.shields.io/badge/k3s-v1.36.5%2Bk3s1-FFC619?logo=k3s&logoColor=black)
-![Cilium](https://img.shields.io/badge/Cilium-1.20.2-FBB919?logo=cilium&logoColor=black)
-![Argo CD](https://img.shields.io/badge/Argo%20CD-chart%2010.9.2-EF7B4D?logo=argo&logoColor=white)
+![Cilium](https://img.shields.io/badge/Cilium-1.20.5-FBB919?logo=cilium&logoColor=black)
+![Argo CD](https://img.shields.io/badge/Argo%20CD-chart%2010.20.6-EF7B4D?logo=argo&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-green)
 
 **Build a small, production-shaped Kubernetes cluster from a clean AlmaLinux 9/10 or
@@ -45,8 +45,8 @@ flowchart LR
     subgraph Node["AlmaLinux 9/10 or Debian 13 node (k3s-01)"]
         direction TB
         K3S["k3s server<br/>cluster-init · secrets-encryption"]
-        CIL["Cilium 1.20.2<br/>kube-proxy replacement · Gateway API · Hubble"]
-        ARGO["Argo CD 10.9.2<br/>HA values · CiliumNetworkPolicies"]
+        CIL["Cilium 1.20.5<br/>kube-proxy replacement · Gateway API · Hubble"]
+        ARGO["Argo CD 10.20.6<br/>HA values · CiliumNetworkPolicies"]
         LH["Longhorn prereqs<br/>iscsi · dm_crypt · /mnt/data"]
         COCK["Cockpit + libvirt<br/>port 9090 · own firewall rule"]
     end
@@ -116,7 +116,7 @@ in [`docs/roles.md`](docs/roles.md); inventory layers and the platform contract 
 
 ## Quickstart
 
-**Requirements:** an Ansible control node with `ansible-core >= 2.15` and a clean
+**Requirements:** an Ansible control node with `ansible-core >= 2.19` and a clean
 AlmaLinux 9/10 or **Debian 13 (trixie)** host you can reach over SSH. The
 supported-platform contract is `base_supported_platforms` in
 [`docs/inventory.md`](docs/inventory.md); it lists `RedHat` 9/10 and `Debian` 13.
@@ -138,7 +138,7 @@ RustFS role refuses to write into `/`. The netinst image does **not** install
 the `ansible` user is in the `sudo` group.
 
 ```bash
-ansible-galaxy collection install -r requirements.yml   # k3s-orchestration pinned at tag 1.2.2
+ansible-galaxy collection install -r requirements.yml   # k3s-orchestration pinned at tag 1.3.0
 $EDITOR inventory/hosts.yml                              # point ansible_host at your node
 ansible-playbook site.yml --syntax-check                 # sanity before the real run
 ansible-playbook site.yml                                # baseline → k3s → Cilium → GitOps
@@ -169,7 +169,7 @@ The short version of the arguments behind the architecture (longer reasoning liv
 | Gateway API CRDs applied **before** the chart, `--force-conflicts` | An extra pre-step | Cilium's `gatewayAPI.enabled` fails on missing CRDs; server-side apply keeps re-runs convergent |
 | Tailscale trusted **by interface** (`tailscale0`), not by whole `100.64.0.0/10` | Trust lives at the interface level | Tailnet IPs churn; the interface identity does not. Pod CIDRs stay as sources because `lxc*` interfaces are ephemeral |
 | No token ceremony | Relies on k3s internal token handling | k3s already generates and propagates tokens; hand-carrying them leaked secrets into shells and git |
-| Helm via `kubernetes.core.helm` + pinned `helm-diff` `3.15.15` | Pin to maintain | Without the pinned plugin, upstream drift breaks idempotent `changed_when` detection |
+| Helm via `kubernetes.core.helm` + pinned `helm-diff` `3.15.16` | Pin to maintain | Without the pinned plugin, upstream drift breaks idempotent `changed_when` detection |
 | NetworkPolicies **on** for Argo CD + explicit `CiliumNetworkPolicy` allows | More YAML | Cilium runs strict mode by default — implicit deny would silently cut Tailscale access to the UI |
 | `server.insecure: true` behind the Cilium Gateway | TLS terminates at the Gateway | Matches Tailscale HTTPS (`https://…ts.net/argocd/`); no cert rotation inside the cluster |
 | Cockpit installed by this repo | Extra packages on the hypervisor | Portable across EL9/10 and Debian 13 (trixie) — Debian does not ship Cockpit in any cloud image, so asserting fails on a bare Debian; the role installs `cockpit` + `cockpit-machines` (plus `cockpit-storaged` + `cockpit-packagekit` on Debian, which are only Recommends of the metapackage) |

@@ -6,7 +6,7 @@ rustfs_config_file: "{{ rustfs_data_root }}/config/serve.json"
 rustfs_quadlet_dir: /etc/containers/systemd
 rustfs_secret_dir: /etc/rustfs
 
-rustfs_tailscale_image: docker.io/tailscale/tailscale:latest
+rustfs_tailscale_image: docker.io/tailscale/tailscale:v1.106.5
 rustfs_tailscale_udp_port: 41642
 rustfs_image: docker.io/rustfs/rustfs:latest
 

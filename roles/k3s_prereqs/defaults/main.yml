@@ -1,5 +1,9 @@
 k3s_prereqs_role_enabled: true
 
+# Helm CLI, installed via get-helm-3. Pinned to the v3 line on purpose: the
+# v4 major is a manual jump, Renovate only proposes v3 patches/minors.
+k3s_prereqs_helm_version: "v3.22.2"
+
 # helm-diff powers kubernetes.core.helm idempotency checks; pin it for reproducible runs.
 k3s_prereqs_helm_diff_version: "3.15.16"
 k3s_prereqs_helm_diff_git_tag: "v{{ k3s_prereqs_helm_diff_version }}"
