@@ -400,10 +400,14 @@
             or tpm_unlock_initrd_missing | length > 0
             or not (tpm_unlock_initrd_lvm_present | default(false) | bool)
 
+        # The next five tasks are not handlers: they must verify the rebuilt
+        # image immediately, in order, before the assert below. Running
+        # them as handlers would need a flush_handlers here and would
+        # split this sequence across files for no semantic gain.
         - name: Record that the initramfs was regenerated during recovery
           ansible.builtin.set_fact:
             tpm_unlock_initrd_regenerated: true
-          when: tpm_unlock_initrd_recovery is changed
+          when: tpm_unlock_initrd_recovery is changed  # noqa: no-handler
 
         - name: List the contents of the rebuilt kernel initramfs
           ansible.builtin.command:  # noqa: command-instead-of-module
@@ -413,12 +417,12 @@
           register: tpm_unlock_initrd_listing
           changed_when: false
           check_mode: false
-          when: tpm_unlock_initrd_recovery is changed
+          when: tpm_unlock_initrd_recovery is changed  # noqa: no-handler
 
         - name: Reset the missing initramfs entries before re-checking
           ansible.builtin.set_fact:
             tpm_unlock_initrd_missing: []
-          when: tpm_unlock_initrd_recovery is changed
+          when: tpm_unlock_initrd_recovery is changed  # noqa: no-handler
 
         - name: Record which required initramfs entries the rebuilt image lacks
           ansible.builtin.set_fact:
@@ -428,14 +432,14 @@
           loop: "{{ tpm_unlock_initrd_required_items }}"
           loop_control:
             label: "{{ item }}"
-          when: tpm_unlock_initrd_recovery is changed
+          when: tpm_unlock_initrd_recovery is changed  # noqa: no-handler
 
         - name: Record whether the rebuilt initramfs carries LVM tooling
           ansible.builtin.set_fact:
             tpm_unlock_initrd_lvm_present: >-
               {{ 'usr/sbin/lvm' in (tpm_unlock_initrd_listing.stdout | default(''))
                  or 'etc/lvm/lvm.conf' in (tpm_unlock_initrd_listing.stdout | default('')) }}
-          when: tpm_unlock_initrd_recovery is changed
+          when: tpm_unlock_initrd_recovery is changed  # noqa: no-handler
 
         - name: Fail when the initramfs cannot unlock the root volume through TPM2
           ansible.builtin.assert:
