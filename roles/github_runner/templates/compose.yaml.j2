@@ -20,6 +20,7 @@ services:
       TS_AUTHKEY: ${TS_AUTHKEY}
       TS_EXTRA_ARGS: {{ github_runner_ts_extra_args }}
       TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
     volumes:
       - ts-state:/var/lib/tailscale
     restart: unless-stopped
