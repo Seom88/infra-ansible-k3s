@@ -1,0 +1,11 @@
+---
+# Collections Molecule itself needs (the podman driver's create/destroy
+# playbooks use containers.podman.podman_container et al.). The role under
+# test has no collection dependencies, and CI installs the repo-level
+# requirements.yml separately before running `molecule test`.
+# Note: install this file into the default collections path BEFORE the
+# first `molecule test` (see docs/runbook.md) — Molecule 26 checks for the
+# driver collection before its galaxy dependency step gets to install it.
+collections:
+  - name: containers.podman
+    version: "==1.21.2"

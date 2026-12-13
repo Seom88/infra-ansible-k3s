@@ -1,0 +1,45 @@
+---
+# Molecule proof of concept for scheduled_shutdown: a systemd container,
+# no k3s and no real hardware (see docs/runbook.md, "Molecule role tests").
+# NOTE: the galaxy dependency below does NOT read collections.yml in this
+# directory by default. containers.podman (needed by the driver playbooks
+# themselves) must be pre-installed into the default collections path
+# before `molecule test` — Molecule 26 checks for the driver collection
+# before its dependency step runs. CI does this in an explicit step and
+# docs/runbook.md shows the equivalent local command; see collections.yml.
+dependency:
+  name: galaxy
+driver:
+  name: podman
+platforms:
+  - name: instance
+    # Debian 13 (trixie) image with systemd as PID 1, matching the Debian
+    # platform in roles/scheduled_shutdown/meta/main.yml.
+    # Pinned by digest (index digest of `latest` at pin time, verified via
+    # `podman manifest inspect` / registry Docker-Content-Digest) so a
+    # mutable tag cannot silently change the test image.
+    image: docker.io/geerlingguy/docker-debian13-ansible@sha256:edcfde561b311c463cdb95d9c6abc4620a6b9b3ebaf3d319a17a71e010785e9d
+    # Use the pinned image verbatim instead of Molecule's derived
+    # `molecule_local/<image>` build: podman refuses to commit a built
+    # image to a name carrying the base digest ("Digest of source image's
+    # manifest would not match destination reference"). The geerlingguy
+    # image already ships python3/sudo/bash, so the build's apt step is
+    # unnecessary here.
+    pre_build_image: true
+    command: /usr/sbin/init
+    privileged: true
+    # The podman driver has no native cgroupns key; extra_opts is passed
+    # verbatim to `podman create` (see molecule-plugins podman playbooks).
+    extra_opts:
+      - --cgroupns=host
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+provisioner:
+  name: ansible
+  playbooks:
+    converge: converge.yml
+    verify: verify.yml
+verifier:
+  name: ansible
+scenario:
+  name: default

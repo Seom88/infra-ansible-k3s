@@ -1,0 +1,20 @@
+---
+# Apply scheduled_shutdown inside the Molecule container with explicit,
+# test-only variables (real variable names from defaults/main.yml).
+- name: Converge Molecule test instance
+  hosts: all
+  become: true
+  tasks:
+    - name: Apply scheduled_shutdown role
+      # Molecule's prerun installs this role under its galaxy FQCN
+      # (namespace.role_name from meta/main.yml), not the bare directory
+      # name that site.yml resolves via roles_path in ansible.cfg.
+      ansible.builtin.include_role:
+        name: infra_k3s.scheduled_shutdown
+      vars:
+        scheduled_shutdown_enabled: true
+        # Test calendar: deliberately different from the production
+        # "*-*-* 22:00:00 America/Bogota" so verify.yml can prove the
+        # rendered units carry exactly what converge asked for.
+        scheduled_shutdown_calendar: "*-*-* 23:30:00 America/Bogota"
+        scheduled_shutdown_message: "Scheduled power-off (Molecule test)."

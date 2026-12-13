@@ -1,0 +1,51 @@
+---
+# Yamllint configuration for this Ansible repository.
+#
+# Keep this intentionally pragmatic: ansible-lint already validates task
+# structure and naming, so yamllint focuses on syntax, indentation and
+# readability without fighting Ansible's common formatting habits.
+extends: default
+
+ignore: |
+  .ansible/
+  .venv/
+  .git/
+  inventory/**/vault.yml
+  **/vault.yml
+
+rules:
+  # Ansible tasks and inline Jinja templates are often longer than the
+  # yamllint default. Flag only genuinely unwieldy lines.
+  line-length:
+    max: 160
+    level: warning
+
+  # Allow sequences to be indented either way; Ansible playbooks mix both
+  # styles and ansible-lint does not require one of them.
+  indentation:
+    spaces: consistent
+    indent-sequences: whatever
+
+  # Ansible uses comments as section headings; do not require extra
+  # whitespace or specific indentation around them.
+  comments:
+    min-spaces-from-content: 1
+  comments-indentation: false
+
+  # `yes`/`no` are valid Ansible booleans and widely used in this repo.
+  truthy:
+    allowed-values: ["true", "false", "yes", "no"]
+    check-keys: false
+
+  document-start: disable
+
+  # ansible-lint's yaml rule requires both octal checks enabled; quoted
+  # mode strings (e.g. "0644") are unaffected.
+  octal-values:
+    forbid-implicit-octal: true
+    forbid-explicit-octal: true
+
+  # Be tolerant with flow mappings used in inventory/task arguments.
+  braces:
+    min-spaces-inside: 0
+    max-spaces-inside: 1

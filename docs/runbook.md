@@ -91,7 +91,101 @@ An idempotency violation (a task flipping `changed` on every run) is a **bug**: 
 `changed_when` on Helm tasks and the pinned `helm-diff` plugin
 (`helm plugin list` → `helm-diff 3.15.16`).
 
+### Scheduled idempotency check
+
+`.github/workflows/idempotency.yml` runs weekly on Monday at 09:00
+`America/Bogota` and can also be started by hand with `workflow_dispatch`. The
+cron is `0 14 * * 1` in UTC: Bogotá is UTC-5 all year (no DST), so 14:00 UTC is
+09:00 local — well inside the daytime window before the 22:00 nightly power-off.
+
+The job shares the `deploy-main` concurrency group with the deploy job, so it
+waits for (or runs before) an apply instead of overlapping it. It uses the same
+self-hosted runner, `production` environment and `RUSTFS_*` secrets as `deploy`.
+It converges the node with a first `site.yml` run, then evaluates the second
+run. `scripts/check_idempotency.py` sums `changed`, `failed` and `unreachable`
+across every host line of every `PLAY RECAP` block and writes the second-run log
+as the `idempotency-second-run` artifact.
+
+**Warn-only by default.** A second run with `changed > 0` produces a
+`::warning` annotation with the counter summary and the log path, but the
+workflow stays green. A second run that fails on its own or produces no recap
+still fails the job: a missing/empty second-run log is treated as an
+incomplete run (exit 2, same as no `PLAY RECAP`), never skipped silently.
+
+To harden the check, create a repository variable
+(`Settings > Secrets and variables > Actions > Variables`) named
+`IDEMPOTENCY_STRICT` with the value `true`. The workflow passes
+`${{ vars.IDEMPOTENCY_STRICT || 'false' }}` to the parser; in strict mode
+`changed > 0` **or** `failed`/`unreachable > 0` becomes a `::error` and a
+non-zero exit (even when `changed = 0`). Remove or set the
+variable to `false` to return to warn-only.
+
+**Limitation:** because the job uses `environment: production`, the same human
+gate applies. If that environment has required reviewers, a scheduled run waits
+for approval (or is blocked) just like a manual deploy; the schedule alone does
+not bypass the gate. Scheduled workflows also only run from the default branch.
+Keep the `RUSTFS_*` secrets scoped to the environment, not the repository.
+
+## Molecule role tests
+
+`scheduled_shutdown` has a [Molecule](https://molecule.readthedocs.io/) scenario
+(`roles/scheduled_shutdown/molecule/default/`) that applies the role inside a
+disposable **systemd container** (Debian 13 image
+`docker.io/geerlingguy/docker-debian13-ansible`, pinned by digest in
+`molecule.yml`, privileged,
+`--cgroupns=host`, `/sys/fs/cgroup` bind-mounted) and runs the full sequence:
+create → converge → idempotence → verify → destroy. CI runs it as the `molecule`
+job in `.github/workflows/ci.yml`. No `prepare.yml` is needed: the image ships
+python3/sudo/systemd and the role installs no packages.
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r requirements-ci.txt
+ansible-galaxy collection install -r requirements.yml
+# Molecule 26 checks for the podman driver's collection before its galaxy
+# dependency step runs, so install it into the default collections path first:
+ansible-galaxy collection install --force \
+  -r roles/scheduled_shutdown/molecule/default/collections.yml \
+  --collections-path "$HOME/.ansible/collections"
+cd roles/scheduled_shutdown
+molecule test            # full sequence; container is destroyed afterwards
+```
+
+`verify.yml` is read-only: it asserts both unit files exist with the test
+calendar/message from `converge.yml` (`*-*-* 23:30:00 America/Bogota`),
+that `scheduled-shutdown.timer` is enabled and active, and that
+`systemd-analyze calendar` accepts the expression. Two naming details:
+Molecule's prerun installs the role under its galaxy FQCN
+(`infra_k3s.scheduled_shutdown`), which is what `converge.yml` includes.
+`collections.yml` in the scenario directory declares `containers.podman`
+for the driver playbooks, but Molecule's galaxy dependency step does not
+read it from there by default: install it explicitly first (CI step /
+command above) before `molecule test`.
+
+**Candidates vs. exclusions.** A role belongs in the matrix only if everything
+it touches can exist inside a container: files, templates and systemd units,
+with no kernel modules, firewalld, GRUB, TPM, k3s, rootful Podman or real
+hardware paths. Today that is `scheduled_shutdown` alone. Excluded on purpose:
+`base`, `k3s_prereqs`, `kernel_modules`, `longhorn_prereqs`, `cockpit`, `desktop`
+and `tpm_unlock` (kernel/firewall/GRUB/TPM/desktop), `cilium` and `argocd`
+(cluster/Helm), `rustfs` and `github_runner` (rootful Podman services).
+`usb_autosuspend` also stays out: it writes live sysfs/udev state.
+
+**Adding a role:** create `roles/<role>/molecule/default/` with `molecule.yml`
+same shape as the example (podman driver, systemd image, privileged,
+cgroupns/volumes), a `collections.yml` if the driver needs it, `converge.yml`
+applying the role under its galaxy FQCN with explicit test variables, and a
+read-only `verify.yml`; prove `molecule test` passes locally; then add the
+role name to the `molecule` job matrix in `.github/workflows/ci.yml`
+(`fail-fast: false` keeps one role's failure from hiding another's).
+
 ## Verification checklist
+
+`ansible-playbook plays/verify.yml` automates the node and workload core of this
+checklist (node Ready, Cilium/Argo CD rollouts, no kube-proxy/flannel, firewall,
+shutdown timer, optional RustFS/GitHub runner services, kernel modules and sysctls).
+The CI deploy job runs it after `site.yml`; a failed check turns the deploy red. The
+commands below remain useful for inspecting a specific subsystem.
 
 ```bash
 # Cluster + dataplane

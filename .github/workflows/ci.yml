@@ -47,6 +47,76 @@ jobs:
       - name: Syntax check playbooks
         run: ansible-playbook site.yml --syntax-check
 
+  # Offline checks only: these parse the repository's YAML and assert the
+  # wiring between site.yml, plays/ and roles/. No managed node is contacted
+  # and no vault secret is decrypted.
+  tests:
+    name: pytest + yamllint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.15"
+
+      - name: Install test tooling
+        run: pip install -r requirements-ci.txt
+
+      - name: Run offline tests
+        run: pytest -q tests/
+
+      - name: Run yamllint
+        run: yamllint .
+
+  # Molecule proof of concept: apply one role inside a disposable systemd
+  # container (create -> converge -> idempotence -> verify -> destroy). Only
+  # roles that need nothing but systemd/templates belong in this matrix —
+  # see docs/runbook.md ("Molecule role tests") for candidates and exclusions.
+  molecule:
+    name: molecule (${{ matrix.role }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        role: [scheduled_shutdown]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.15"
+
+      - name: Install Molecule tooling
+        run: pip install -r requirements-ci.txt
+
+      - name: Install Galaxy collections
+        run: ansible-galaxy collection install --force -r requirements.yml
+
+      - name: Install Molecule driver collections
+        # The podman driver's playbooks need containers.podman, and Molecule
+        # 26 checks for the driver collection before its own galaxy
+        # dependency step runs. Install the scenario's collections.yml into
+        # the default path Molecule searches from the role directory.
+        run: >-
+          ansible-galaxy collection install --force
+          -r "roles/${{ matrix.role }}/molecule/default/collections.yml"
+          --collections-path "$HOME/.ansible/collections"
+
+      - name: Run molecule test
+        working-directory: roles/${{ matrix.role }}
+        run: molecule test
+
   # Renovate validates its own config before proposing anything, but a typo in
   # renovate.json (an invalid manager name, an unknown packageRule option) is
   # only a log line in the Renovate app: silencio, no hay PRs. This job runs
@@ -149,3 +219,6 @@ jobs:
           }))
           ' > "$vars_file"
           .venv/bin/ansible-playbook site.yml -e @"$vars_file"
+
+      - name: Verify the node converged
+        run: .venv/bin/ansible-playbook plays/verify.yml

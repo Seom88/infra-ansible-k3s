@@ -4,3 +4,12 @@ ansible-lint==26.11.1
 # ansible.utils filters (used by the k3s collection on the control node) need
 # netaddr at runtime; the venv sidesteps the Arch PEP 668 block. Renovate pins.
 netaddr==1.3.0
+# Offline test/lint tooling (Renovate keeps these pinned versions current).
+pytest==9.2.0
+PyYAML==6.0.4
+yamllint==1.38.0
+# Molecule role tests (podman driver spawns the `podman` CLI; ubuntu-latest
+# runners ship it, and molecule-plugins 26.11.0 needs no `podman` Python
+# client). Renovate keeps these pinned versions current.
+molecule==26.12.0
+molecule-plugins[podman]==26.11.0

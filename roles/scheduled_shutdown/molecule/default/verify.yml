@@ -1,0 +1,89 @@
+---
+# Read-only asserts: unit files on disk, timer enabled/active, and the
+# calendar expression accepted by systemd-analyze. Nothing is changed here.
+- name: Verify Molecule test instance
+  hosts: all
+  become: true
+  tasks:
+    - name: Stat the rendered service unit file
+      ansible.builtin.stat:
+        path: /etc/systemd/system/scheduled-shutdown.service
+      register: molecule_service_unit
+
+    - name: Stat the rendered timer unit file
+      ansible.builtin.stat:
+        path: /etc/systemd/system/scheduled-shutdown.timer
+      register: molecule_timer_unit
+
+    - name: Assert both unit files exist
+      ansible.builtin.assert:
+        that:
+          - molecule_service_unit.stat.exists
+          - molecule_timer_unit.stat.exists
+        fail_msg: "scheduled_shutdown did not render both unit files; see converge output."
+        quiet: true
+
+    - name: Slurp the rendered service unit
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/scheduled-shutdown.service
+      register: molecule_service_content
+
+    - name: Slurp the rendered timer unit
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/scheduled-shutdown.timer
+      register: molecule_timer_content
+
+    - name: Assert unit contents match the converge variables
+      ansible.builtin.assert:
+        that:
+          - "'OnCalendar=*-*-* 23:30:00 America/Bogota' in molecule_timer_content.content | b64decode"
+          - "'Persistent=false' in molecule_timer_content.content | b64decode"
+          - "'Unit=scheduled-shutdown.service' in molecule_timer_content.content | b64decode"
+          - "'Type=oneshot' in molecule_service_content.content | b64decode"
+          - "'ExecStart=/usr/sbin/shutdown -h now' in molecule_service_content.content | b64decode"
+          - "'Scheduled power-off (Molecule test).' in molecule_service_content.content | b64decode"
+        fail_msg: "Rendered units do not match the test variables from converge.yml."
+        quiet: true
+
+    - name: Check the timer is enabled
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-enabled
+          - scheduled-shutdown.timer
+      changed_when: false
+      register: molecule_timer_enabled
+
+    - name: Check the timer is active
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - is-active
+          - scheduled-shutdown.timer
+      changed_when: false
+      register: molecule_timer_active
+
+    - name: Assert the timer is enabled and active
+      ansible.builtin.assert:
+        that:
+          - molecule_timer_enabled.stdout | trim == "enabled"
+          - molecule_timer_active.stdout | trim == "active"
+        fail_msg: "scheduled-shutdown.timer is not enabled+active after converge."
+        quiet: true
+
+    - name: Check systemd-analyze accepts the test calendar
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - calendar
+          - "*-*-* 23:30:00 America/Bogota"
+      changed_when: false
+      register: molecule_calendar_check
+
+    - name: Assert the calendar check passed
+      ansible.builtin.assert:
+        that:
+          - molecule_calendar_check.rc == 0
+          - "'23:30:00' in molecule_calendar_check.stdout"
+        fail_msg: "systemd-analyze calendar rejected the test expression."
+        quiet: true

@@ -1,3 +1,7 @@
 ---
 exclude_paths:
   - .ansible/
+  # Molecule scenarios: converge/verify playbooks are test drivers, not
+  # production plays (task-name casing, FQCN role names, etc. are dictated
+  # by Molecule's prerun). They are exercised by `molecule test` instead.
+  - "**/molecule/"

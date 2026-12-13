@@ -1,0 +1,456 @@
+---
+# Read-only post-deploy verification. Every task only reads state (kubectl
+# queries, systemctl status, sysctl values, /proc/modules); nothing here
+# restarts a service, applies a manifest or changes a sysctl. Run it after
+# site.yml so a deploy fails loudly when the node did not converge.
+#
+# Names below are derived from the role defaults in this repository (loaded
+# with include_vars at the start of the play, inventory overrides win):
+#   - cilium_namespace / cilium release name (roles/cilium defaults)
+#   - argocd_namespace / argocd release name (roles/argocd defaults); the
+#     argo-cd chart names its server Deployment "<release>-server"
+#   - scheduled_shutdown_timer_name (roles/scheduled_shutdown defaults)
+#   - kernel_modules_k3s + kernel_modules_additional (roles/kernel_modules),
+#     longhorn_kernel_modules (roles/longhorn_prereqs)
+#   - kernel_modules_sysctl / kernel_modules_sysctl_file (roles/kernel_modules)
+# Two unit names have no role variable to derive from and stay literal,
+# each cited at its var below: rustfs.service and gh-runner.service.
+# The k3s node name is derived from the node's real hostname (`hostname`),
+# NOT from inventory_hostname: the inventory alias (k3s-01) differs from
+# the real hostname (aleph), and server_config_yaml sets no node-name.
+- name: Verify that the node converged after a deploy
+  hosts: server
+  become: true
+  gather_facts: false
+
+  vars:
+    verify_kubeconfig: /etc/rancher/k3s/k3s.yaml
+    verify_k3s_binary: /usr/local/bin/k3s
+    verify_kubectl: "{{ verify_k3s_binary }} kubectl --kubeconfig {{ verify_kubeconfig }}"
+    # verify_node_name is set by a task below (from `hostname`); it must not
+    # be inventory_hostname, which is the inventory alias, not the hostname.
+    verify_node_ready_timeout: 180s
+    verify_rollout_timeout: 300s
+
+    # Derived in tasks below from role defaults (see header comment). The
+    # Argo CD CRD name is part of the upstream chart, not a role variable.
+    verify_application_crd: applications.argoproj.io
+
+    # No role variable exists for these unit names; literal sources:
+    #   - rustfs.service: name in roles/rustfs/tasks/configure.yml, from the
+    #     rustfs.container quadlet template (roles/rustfs/templates/).
+    #   - gh-runner.service: dest/name in roles/github_runner/tasks/configure.yml.
+    verify_rustfs_service: rustfs.service
+    verify_gh_runner_unit: /etc/systemd/system/gh-runner.service
+    verify_gh_runner_service: gh-runner.service
+
+  tasks:
+    # Derive every expected name/value from the roles' own defaults files so
+    # changing a role default updates this play without a second edit. The
+    # files are loaded under verify_*_defaults names so inventory/host
+    # overrides of the plain role variables still win below.
+    - name: Load the kernel_modules role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/kernel_modules/defaults/main.yml"
+        name: verify_kernel_modules_defaults
+
+    - name: Load the longhorn_prereqs role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/longhorn_prereqs/defaults/main.yml"
+        name: verify_longhorn_prereqs_defaults
+
+    - name: Load the cilium role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/cilium/defaults/main.yml"
+        name: verify_cilium_defaults
+
+    - name: Load the argocd role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/argocd/defaults/main.yml"
+        name: verify_argocd_defaults
+
+    - name: Load the scheduled_shutdown role defaults
+      ansible.builtin.include_vars:
+        file: "{{ playbook_dir }}/../roles/scheduled_shutdown/defaults/main.yml"
+        name: verify_scheduled_shutdown_defaults
+
+    - name: Derive the expected names and values from the role defaults
+      ansible.builtin.set_fact:
+        verify_cilium_namespace: >-
+          {{ cilium_namespace | default(verify_cilium_defaults.cilium_namespace, true) }}
+        verify_cilium_daemonset: >-
+          {{ cilium_release_name | default(verify_cilium_defaults.cilium_release_name, true) }}
+        verify_argocd_namespace: >-
+          {{ argocd_namespace | default(verify_argocd_defaults.argocd_namespace, true) }}
+        verify_argocd_deployment: >-
+          {{ (argocd_release_name | default(verify_argocd_defaults.argocd_release_name, true)) ~ '-server' }}
+        verify_shutdown_timer: >-
+          {{ scheduled_shutdown_timer_name | default(verify_scheduled_shutdown_defaults.scheduled_shutdown_timer_name, true) }}
+        verify_kernel_modules: >-
+          {{ ((kernel_modules_k3s | default(verify_kernel_modules_defaults.kernel_modules_k3s, true))
+              + (kernel_modules_additional | default(verify_kernel_modules_defaults.kernel_modules_additional, true)))
+             | union(longhorn_kernel_modules | default(verify_longhorn_prereqs_defaults.longhorn_kernel_modules, true)) }}
+        verify_sysctl_file: >-
+          {{ kernel_modules_sysctl_file | default(verify_kernel_modules_defaults.kernel_modules_sysctl_file, true) }}
+
+    - name: Derive the expected sysctls from the kernel_modules defaults
+      ansible.builtin.set_fact:
+        verify_sysctls: >-
+          {{ verify_sysctls | default([], true) + [{'name': item.key, 'value': item.value | string}] }}
+      loop: >-
+        {{ kernel_modules_sysctl | default(verify_kernel_modules_defaults.kernel_modules_sysctl, true) | dict2items }}
+      loop_control:
+        label: "{{ item.key }}"
+
+    # The real k3s node name defaults to the node's hostname, which differs
+    # from the inventory alias (gather_facts stays false, so ask the node).
+    - name: Read the node's real hostname for the k3s node name
+      ansible.builtin.command:
+        cmd: hostname
+      register: verify_hostname_probe
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when the real node name cannot be derived
+      ansible.builtin.assert:
+        that:
+          - verify_hostname_probe.rc == 0
+          - verify_hostname_probe.stdout | trim | length > 0
+        fail_msg: >-
+          Could not derive the k3s node name from the node's hostname
+          (`hostname` rc={{ verify_hostname_probe.rc }}, stdout:
+          '{{ verify_hostname_probe.stdout | default('') | trim }}').
+          The inventory alias ({{ inventory_hostname }}) is not the node
+          name, so refusing to guess it.
+        quiet: true
+
+    - name: Record the derived k3s node name
+      ansible.builtin.set_fact:
+        verify_node_name: "{{ verify_hostname_probe.stdout | trim }}"
+
+    - name: Wait for the k3s node to report Ready
+      ansible.builtin.command:
+        cmd: >-
+          {{ verify_kubectl }} wait --for=condition=Ready
+          node/{{ verify_node_name }} --timeout={{ verify_node_ready_timeout }}
+      register: verify_node_ready
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when the k3s node is not Ready
+      ansible.builtin.assert:
+        that:
+          - verify_node_ready.rc == 0
+        fail_msg: >-
+          node/{{ verify_node_name }} did not become Ready within
+          {{ verify_node_ready_timeout }}. Check 'systemctl status k3s' and
+          '{{ verify_kubectl }} get nodes -o wide'.
+          {{ verify_node_ready.stderr | default('') | trim }}
+        quiet: true
+
+    - name: Check that the Cilium DaemonSet rolled out
+      ansible.builtin.command:
+        cmd: >-
+          {{ verify_kubectl }} -n {{ verify_cilium_namespace }}
+          rollout status daemonset/{{ verify_cilium_daemonset }}
+          --timeout={{ verify_rollout_timeout }}
+      register: verify_cilium_rollout
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when the Cilium DaemonSet is not rolled out
+      ansible.builtin.assert:
+        that:
+          - verify_cilium_rollout.rc == 0
+        fail_msg: >-
+          daemonset/{{ verify_cilium_daemonset }} in
+          {{ verify_cilium_namespace }} is not rolled out after
+          {{ verify_rollout_timeout }}. Check Cilium pod status with
+          '{{ verify_kubectl }} -n {{ verify_cilium_namespace }} get pods -l k8s-app=cilium'.
+          {{ verify_cilium_rollout.stderr | default('') | trim }}
+        quiet: true
+
+    - name: Check that the Argo CD server Deployment rolled out
+      ansible.builtin.command:
+        cmd: >-
+          {{ verify_kubectl }} -n {{ verify_argocd_namespace }}
+          rollout status deployment/{{ verify_argocd_deployment }}
+          --timeout={{ verify_rollout_timeout }}
+      register: verify_argocd_rollout
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when the Argo CD server Deployment is not rolled out
+      ansible.builtin.assert:
+        that:
+          - verify_argocd_rollout.rc == 0
+        fail_msg: >-
+          deployment/{{ verify_argocd_deployment }} in
+          {{ verify_argocd_namespace }} is not rolled out after
+          {{ verify_rollout_timeout }}. Check
+          '{{ verify_kubectl }} -n {{ verify_argocd_namespace }} get pods'.
+          {{ verify_argocd_rollout.stderr | default('') | trim }}
+        quiet: true
+
+    - name: Check that the Argo CD Application CRD is installed
+      ansible.builtin.command:
+        cmd: "{{ verify_kubectl }} get crd {{ verify_application_crd }}"
+      register: verify_application_crd_probe
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when the Argo CD Application CRD is missing
+      ansible.builtin.assert:
+        that:
+          - verify_application_crd_probe.rc == 0
+        fail_msg: >-
+          {{ verify_application_crd }} is not installed, so Argo CD cannot hold
+          any Applications. Check the argocd Helm release in
+          {{ verify_argocd_namespace }}.
+          {{ verify_application_crd_probe.stderr | default('') | trim }}
+        quiet: true
+
+    # Applications are intentionally not required to exist and their sync or
+    # health status is not asserted: this playbook must pass right after a
+    # deploy, before Argo CD has finished reconciling everything. It only
+    # proves the Application API is readable when Applications do exist.
+    - name: List the Argo CD Applications that exist
+      ansible.builtin.command:
+        cmd: >-
+          {{ verify_kubectl }} get {{ verify_application_crd }}
+          --all-namespaces -o name
+      register: verify_applications
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when the existing Argo CD Applications cannot be read
+      ansible.builtin.assert:
+        that:
+          - verify_applications.rc == 0
+        fail_msg: >-
+          The Argo CD Application API exists but listing Applications failed.
+          Check the argocd-server and controller pods.
+          {{ verify_applications.stderr | default('') | trim }}
+        quiet: true
+
+    - name: Report the Argo CD Applications found (sync state is not asserted)
+      ansible.builtin.debug:
+        msg: >-
+          {{ verify_applications.stdout_lines | default([]) | length }}
+          Argo CD Application(s) present.
+          {{ verify_applications.stdout_lines | default([]) | join(', ') }}
+      when: verify_applications.stdout | trim | length > 0
+
+    - name: List the kube-system DaemonSets
+      ansible.builtin.command:
+        cmd: >-
+          {{ verify_kubectl }} -n {{ verify_cilium_namespace }} get daemonsets
+          -o jsonpath={.items[*].metadata.name}
+      register: verify_kube_system_daemonsets
+      changed_when: false
+      failed_when: false
+
+    - name: List the kube-system Pods
+      ansible.builtin.command:
+        cmd: >-
+          {{ verify_kubectl }} -n {{ verify_cilium_namespace }} get pods
+          -o jsonpath={.items[*].metadata.name}
+      register: verify_kube_system_pods
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when kube-proxy or flannel is still present in kube-system
+      ansible.builtin.assert:
+        that:
+          - verify_kube_system_daemonsets.rc == 0
+          - verify_kube_system_pods.rc == 0
+          - >-
+            verify_kube_system_daemonsets.stdout.split()
+            | select('search', 'kube-proxy|flannel') | list | length == 0
+          - >-
+            verify_kube_system_pods.stdout.split()
+            | select('search', 'kube-proxy|flannel') | list | length == 0
+        fail_msg: >-
+          kube-proxy or flannel is still running in kube-system, but this
+          cluster uses Cilium with disable-kube-proxy and
+          flannel-backend: none. DaemonSets:
+          {{ verify_kube_system_daemonsets.stdout.split()
+             | select('search', 'kube-proxy|flannel') | list | join(', ') }}.
+          Pods:
+          {{ verify_kube_system_pods.stdout.split()
+             | select('search', 'kube-proxy|flannel') | list | join(', ') }}.
+        quiet: true
+
+    - name: Validate the permanent firewalld configuration
+      ansible.builtin.command:
+        cmd: firewall-cmd --check-config
+      register: verify_firewall_check
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when firewalld rejects its permanent configuration
+      ansible.builtin.assert:
+        that:
+          - verify_firewall_check.rc == 0
+        fail_msg: >-
+          firewall-cmd --check-config failed. Inspect the permanent
+          configuration under /etc/firewalld and run the base role again.
+          {{ verify_firewall_check.stderr | default('') | trim }}
+        quiet: true
+
+    - name: Check whether the nightly shutdown timer is enabled
+      # systemd_service cannot report state without acting on the unit, so this
+      # stays a read-only systemctl query.
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        cmd: "systemctl is-enabled {{ verify_shutdown_timer }}"
+      register: verify_shutdown_timer_enabled
+      changed_when: false
+      failed_when: false
+
+    - name: Check whether the nightly shutdown timer is active
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        cmd: "systemctl is-active {{ verify_shutdown_timer }}"
+      register: verify_shutdown_timer_active
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when the nightly shutdown timer is not armed
+      ansible.builtin.assert:
+        that:
+          - verify_shutdown_timer_enabled.rc == 0
+          - verify_shutdown_timer_active.rc == 0
+        fail_msg: >-
+          {{ verify_shutdown_timer }} is not armed (enabled:
+          {{ verify_shutdown_timer_enabled.stdout | default('unknown') | trim }},
+          active:
+          {{ verify_shutdown_timer_active.stdout | default('unknown') | trim }}).
+          Run the scheduled_shutdown role or inspect
+          'systemctl status {{ verify_shutdown_timer }}'.
+        quiet: true
+
+    - name: Check the RustFS service when the role is enabled for this host
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        cmd: "systemctl is-active {{ verify_rustfs_service }}"
+      register: verify_rustfs_active
+      changed_when: false
+      failed_when: false
+      when: rustfs_enabled | default(false) | bool
+
+    - name: Fail when RustFS is enabled but its service is not active
+      ansible.builtin.assert:
+        that:
+          - verify_rustfs_active.rc == 0
+        fail_msg: >-
+          rustfs_enabled is true but {{ verify_rustfs_service }} is
+          '{{ verify_rustfs_active.stdout | default('unknown') | trim }}'.
+          Inspect 'systemctl status {{ verify_rustfs_service }}' and
+          'journalctl -u {{ verify_rustfs_service }}'.
+        quiet: true
+      when: rustfs_enabled | default(false) | bool
+
+    # site.yml does not deploy the GitHub runner (plays/github_runner.yml is
+    # separate), so an absent unit is not a failure. If the unit is installed,
+    # the service must be active.
+    - name: Check whether the optional GitHub runner unit is installed
+      ansible.builtin.stat:
+        path: "{{ verify_gh_runner_unit }}"
+      register: verify_gh_runner_unit_stat
+      changed_when: false
+
+    - name: Check the GitHub runner service when its unit is installed
+      ansible.builtin.command:  # noqa: command-instead-of-module
+        cmd: "systemctl is-active {{ verify_gh_runner_service }}"
+      register: verify_gh_runner_active
+      changed_when: false
+      failed_when: false
+      when: verify_gh_runner_unit_stat.stat.exists
+
+    - name: Fail when the installed GitHub runner service is not active
+      ansible.builtin.assert:
+        that:
+          - verify_gh_runner_active.rc == 0
+        fail_msg: >-
+          {{ verify_gh_runner_unit }} exists but
+          {{ verify_gh_runner_service }} is
+          '{{ verify_gh_runner_active.stdout | default('unknown') | trim }}'.
+          A stopped runner cannot accept this repository's CI jobs.
+          Inspect 'systemctl status {{ verify_gh_runner_service }}'.
+        quiet: true
+      when: verify_gh_runner_unit_stat.stat.exists
+
+    - name: Read the running kernel release
+      ansible.builtin.command:
+        cmd: uname -r
+      register: verify_kernel_release
+      changed_when: false
+
+    - name: Read the modules currently loaded in the running kernel
+      ansible.builtin.command:
+        cmd: cat /proc/modules
+      register: verify_proc_modules
+      changed_when: false
+
+    - name: Read the modules built into the running kernel
+      ansible.builtin.command:
+        cmd: "cat /lib/modules/{{ verify_kernel_release.stdout | trim }}/modules.builtin"
+      register: verify_builtin_modules
+      changed_when: false
+      failed_when: false
+
+    - name: Record the module names built into the running kernel
+      ansible.builtin.set_fact:
+        verify_builtin_module_names: >-
+          {{ (verify_builtin_modules.stdout | default('')).splitlines()
+             | map('regex_replace', '^.*/', '')
+             | map('regex_replace', '\.ko(\..*)?$', '')
+             | map('regex_replace', '-', '_') | list }}
+
+    - name: Record the kernel modules loaded or built into the running kernel
+      ansible.builtin.set_fact:
+        verify_usable_module_names: >-
+          {{ (verify_proc_modules.stdout_lines | default([]))
+             | map('regex_replace', '\s.*$', '') | list
+             | union(verify_builtin_module_names) }}
+
+    - name: Fail when a required kernel module is not loaded or built in
+      ansible.builtin.assert:
+        that:
+          - verify_kernel_modules | difference(verify_usable_module_names) | length == 0
+        fail_msg: >-
+          Required kernel module(s) missing from kernel
+          {{ verify_kernel_release.stdout | trim }}:
+          {{ verify_kernel_modules | difference(verify_usable_module_names) | join(', ') }}.
+          Run the kernel_modules and longhorn_prereqs roles again.
+        quiet: true
+
+    - name: Read the runtime value of each required sysctl
+      ansible.builtin.command:
+        cmd: "sysctl -n {{ item.name }}"
+      loop: "{{ verify_sysctls }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: verify_sysctl_probe
+      changed_when: false
+      failed_when: false
+
+    - name: Fail when a required sysctl does not have its expected runtime value
+      ansible.builtin.assert:
+        that:
+          - item.rc == 0
+          - item.stdout | trim == item.item.value
+        fail_msg: >-
+          {{ item.item.name }} is
+          '{{ item.stdout | default('') | trim }}' (rc={{ item.rc }}), expected
+          '{{ item.item.value }}'. Run the kernel_modules role again and check
+          {{ verify_sysctl_file }}.
+        quiet: true
+      loop: "{{ verify_sysctl_probe.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Report that the post-deploy verification passed
+      ansible.builtin.debug:
+        msg: >-
+          node/{{ verify_node_name }} is Ready, Cilium and Argo CD rolled out,
+          no kube-proxy/flannel, firewalld config valid, shutdown timer armed,
+          and kernel prerequisites present.
