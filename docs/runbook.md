@@ -625,23 +625,15 @@ that volume is lost.
 
 Renovate is the only bot allowed to merge without a human, and only after the
 required checks pass. `renovate.json` opts in per update type
-(`patch`/`minor`/`digest`/`pin`/`pinDigest`), then carves out a manual-review
-group for each thing that changes the cluster's behaviour rather than its
-dependencies:
+(`patch`/`minor`/`digest`/`pin`/`pinDigest`); majors stay manual, and there are
+two narrow exceptions: the Kubernetes `1.x → 1.y` k3s jump (treated as a
+major) and the RustFS image digest (validated against backed-up data first).
 
-- **k3s**: patch Z (`1.36.5 → 1.36.7`) is an in-place cluster upgrade, so it
-  gets its own PR and a manual merge; the Kubernetes `1.x → 1.y` jump stays
-  manual too.
-- **Ansible tooling**: `ansible-core`/`ansible-lint` minor bumps change the
-  lint/deploy runtime; patches still automerge.
-- **Galaxy collections**: minor/major run as root on the nodes; patches still
-  automerge.
-- **k3s-ansible collection**: `requirements.yml` pins `k3s.orchestration` by
-  commit SHA and the trailing comment tracks the tag. Renovate's `git-refs`
-  datasource resolves the new tag to its commit, so the PR bumps both the SHA
-  and the comment — but it changes how k3s is installed, so it is manual.
-- **Images**: RustFS/Tailscale digests and the runner's Tailscale sidecar tag
-  stay manual (the digest is validated against backed-up data first).
+Coverage note: the runner's Tailscale sidecar tag
+(`github_runner_ts_image_tag`) is tracked like the RustFS sidecar, and
+`k3s.orchestration` is tracked through the comment next to its commit SHA
+(`git-refs` resolves tag → commit, so the PR bumps both). Both land in the
+stream above: the collection bump is a minor and therefore auto-merges.
 
 What GitHub has to enforce (repo settings, not in this repo):
 
