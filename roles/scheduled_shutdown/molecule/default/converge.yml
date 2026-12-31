@@ -19,7 +19,7 @@
         scheduled_shutdown_actions:
           - name: poweroff
             calendar: "*-*-* 23:30:00 America/Bogota"
-            command: "/usr/sbin/shutdown -h now 'Molecule test poweroff.'"
+            command: "/usr/bin/logger --tag scheduled-shutdown 'Molecule test poweroff.'"
           - name: custom
             calendar: "*-*-* 01:15:00 America/Bogota"
             command: "/bin/echo 'Molecule test action.'"

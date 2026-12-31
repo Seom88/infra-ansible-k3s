@@ -8,7 +8,7 @@
     test_actions:
       - name: poweroff
         calendar: "*-*-* 23:30:00 America/Bogota"
-        command: "/usr/sbin/shutdown -h now 'Molecule test poweroff.'"
+        command: "/usr/bin/logger --tag scheduled-shutdown 'Molecule test poweroff.'"
       - name: custom
         calendar: "*-*-* 01:15:00 America/Bogota"
         command: "/bin/echo 'Molecule test action.'"
@@ -62,7 +62,7 @@
           - "'Unit=scheduled-shutdown-poweroff.service' in molecule_timer_contents.results[0].content | b64decode"
           - "'Unit=scheduled-shutdown-custom.service' in molecule_timer_contents.results[1].content | b64decode"
           - "'Type=oneshot' in molecule_service_contents.results[0].content | b64decode"
-          - "'/usr/sbin/shutdown -h now' in molecule_service_contents.results[0].content | b64decode"
+          - "'/usr/bin/logger --tag scheduled-shutdown' in molecule_service_contents.results[0].content | b64decode"
           - "'/bin/echo' in molecule_service_contents.results[1].content | b64decode"
         fail_msg: "Rendered units do not match the test variables from converge.yml."
         quiet: true
