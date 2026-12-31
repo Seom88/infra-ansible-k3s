@@ -1,87 +1,112 @@
 ---
-# The node comes back on its own (BIOS RTC wake), so the role only schedules the
-# shutdown. Order matters: units are rendered, systemd is reloaded, and only
-# then the timer is enabled, because a unit file that systemd has not read yet
-# cannot be started by name.
-- name: Require a systemd calendar expression
+# The node comes back on its own (BIOS RTC wake), so the role only schedules
+# the actions. Order matters: units are rendered, systemd is reloaded, and
+# only then the timers are enabled, because a unit file that systemd has not
+# read yet cannot be started by name.
+- name: Require at least one scheduled action when enabled
   ansible.builtin.assert:
     that:
-      - scheduled_shutdown_calendar | trim | length > 0
+      - scheduled_shutdown_actions | length > 0
     fail_msg: >-
-      scheduled_shutdown_calendar is empty. Set a systemd calendar expression
-      such as "*-*-* 22:00:00 America/Bogota" in
-      roles/scheduled_shutdown/defaults/main.yml or in inventory group_vars.
+      scheduled_shutdown_enabled is true but scheduled_shutdown_actions is
+      empty. Set at least one action with a calendar and command, or set
+      scheduled_shutdown_enabled: false.
     quiet: true
-  # Disabling must still be able to run with the schedule cleared, otherwise the
-  # already-armed timer would be left behind and still fire.
   when: scheduled_shutdown_enabled | bool
 
-# Fail before writing anything if the expression is malformed or the timezone
+# Fail before writing anything if any expression is malformed or the timezone
 # does not exist; systemd-analyze exits non-zero and prints the parse error.
 - name: Reject a calendar expression systemd cannot parse
   ansible.builtin.command:
     argv:
       - systemd-analyze
       - calendar
-      - "{{ scheduled_shutdown_calendar }}"
+      - "{{ item.calendar }}"
+  loop: "{{ scheduled_shutdown_actions }}"
+  loop_control:
+    label: "{{ item.name }}"
   register: scheduled_shutdown_calendar_check
   changed_when: false
   check_mode: false
   when: scheduled_shutdown_enabled | bool
 
-- name: Render the power-off service unit
+- name: Render the action service units
   ansible.builtin.template:
-    src: scheduled-shutdown.service.j2
-    dest: "{{ scheduled_shutdown_unit_dir }}/{{ scheduled_shutdown_service_name }}"
+    src: scheduled-action.service.j2
+    dest: >-
+      {{ scheduled_shutdown_unit_dir }}/{{ scheduled_shutdown_unit_prefix
+      }}-{{ item.name }}.service
     owner: root
     group: root
     mode: "0644"
+  loop: "{{ scheduled_shutdown_actions }}"
+  loop_control:
+    label: "{{ item.name }}"
   when: scheduled_shutdown_enabled | bool
-  notify: Reload systemd and arm the power-off timer
+  notify: Reload systemd and arm the scheduled timers
 
-- name: Render the power-off timer unit
+- name: Render the action timer units
   ansible.builtin.template:
-    src: scheduled-shutdown.timer.j2
-    dest: "{{ scheduled_shutdown_unit_dir }}/{{ scheduled_shutdown_timer_name }}"
+    src: scheduled-action.timer.j2
+    dest: >-
+      {{ scheduled_shutdown_unit_dir }}/{{ scheduled_shutdown_unit_prefix
+      }}-{{ item.name }}.timer
     owner: root
     group: root
     mode: "0644"
+  loop: "{{ scheduled_shutdown_actions }}"
+  loop_control:
+    label: "{{ item.name }}"
   when: scheduled_shutdown_enabled | bool
-  notify: Reload systemd and arm the power-off timer
+  notify: Reload systemd and arm the scheduled timers
 
-# Flush so the reload happens before the enable task looks the timer up.
-- name: Reload systemd before enabling the timer
+# Flush so the reload happens before the enable tasks look the timers up.
+- name: Reload systemd before enabling the timers
   ansible.builtin.meta: flush_handlers
 
-- name: Enable and start the power-off timer
+- name: Enable and start the action timers
   ansible.builtin.systemd_service:
-    name: "{{ scheduled_shutdown_timer_name }}"
+    name: >-
+      {{ scheduled_shutdown_unit_prefix }}-{{ item.name }}.timer
     enabled: true
     state: started
+  loop: "{{ scheduled_shutdown_actions }}"
+  loop_control:
+    label: "{{ item.name }}"
   when: scheduled_shutdown_enabled | bool
 
 # Disabling must actually remove the schedule; leaving an active timer behind
-# because the switch flipped would power the node off anyway.
-- name: Check whether the power-off units are installed
+# because the switch flipped would fire the actions anyway.
+- name: Check whether the action timer units are installed
   ansible.builtin.stat:
-    path: "{{ scheduled_shutdown_unit_dir }}/{{ scheduled_shutdown_timer_name }}"
-  register: scheduled_shutdown_timer_file
+    path: >-
+      {{ scheduled_shutdown_unit_dir }}/{{ scheduled_shutdown_unit_prefix
+      }}-{{ item.name }}.timer
+  loop: "{{ scheduled_shutdown_actions }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: scheduled_shutdown_timer_files
 
-- name: Stop and disable the power-off timer
+- name: Stop and disable the action timers
   ansible.builtin.systemd_service:
-    name: "{{ scheduled_shutdown_timer_name }}"
+    name: >-
+      {{ scheduled_shutdown_unit_prefix }}-{{ item.name }}.timer
     enabled: false
     state: stopped
+  loop: "{{ scheduled_shutdown_timer_files.results }}"
+  loop_control:
+    label: "{{ item.item.name }}"
   when:
     - not scheduled_shutdown_enabled | bool
-    - scheduled_shutdown_timer_file.stat.exists
+    - item.stat.exists
 
-- name: Remove the power-off units
+- name: Remove the action units
   ansible.builtin.file:
-    path: "{{ scheduled_shutdown_unit_dir }}/{{ item }}"
-    state: absent
-  loop:
-    - "{{ scheduled_shutdown_service_name }}"
-    - "{{ scheduled_shutdown_timer_name }}"
+    path: >-
+      {{ scheduled_shutdown_unit_dir }}/{{ scheduled_shutdown_unit_prefix
+      }}-{{ item.0.name }}.{{ item.1 }}
+  loop: "{{ scheduled_shutdown_actions | product(['service', 'timer']) | list }}"
+  loop_control:
+    label: "{{ item.0.name }}.{{ item.1 }}"
   when: not scheduled_shutdown_enabled | bool
   notify: Reload systemd

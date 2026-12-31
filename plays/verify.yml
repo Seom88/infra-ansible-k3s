@@ -9,7 +9,7 @@
 #   - cilium_namespace / cilium release name (roles/cilium defaults)
 #   - argocd_namespace / argocd release name (roles/argocd defaults); the
 #     argo-cd chart names its server Deployment "<release>-server"
-#   - scheduled_shutdown_timer_name (roles/scheduled_shutdown defaults)
+#   - verify_shutdown_actions (roles/scheduled_shutdown defaults)
 #   - kernel_modules_k3s + kernel_modules_additional (roles/kernel_modules),
 #     longhorn_kernel_modules (roles/longhorn_prereqs)
 #   - kernel_modules_sysctl / kernel_modules_sysctl_file (roles/kernel_modules)
@@ -84,8 +84,10 @@
           {{ argocd_namespace | default(verify_argocd_defaults.argocd_namespace, true) }}
         verify_argocd_deployment: >-
           {{ (argocd_release_name | default(verify_argocd_defaults.argocd_release_name, true)) ~ '-server' }}
-        verify_shutdown_timer: >-
-          {{ scheduled_shutdown_timer_name | default(verify_scheduled_shutdown_defaults.scheduled_shutdown_timer_name, true) }}
+        verify_shutdown_actions: >-
+          {{ scheduled_shutdown_actions | default(verify_scheduled_shutdown_defaults.scheduled_shutdown_actions, true) }}
+        verify_shutdown_prefix: >-
+          {{ scheduled_shutdown_unit_prefix | default(verify_scheduled_shutdown_defaults.scheduled_shutdown_unit_prefix, true) }}
         verify_kernel_modules: >-
           {{ ((kernel_modules_k3s | default(verify_kernel_modules_defaults.kernel_modules_k3s, true))
               + (kernel_modules_additional | default(verify_kernel_modules_defaults.kernel_modules_additional, true)))
@@ -298,34 +300,38 @@
           {{ verify_firewall_check.stderr | default('') | trim }}
         quiet: true
 
-    - name: Check whether the nightly shutdown timer is enabled
+    - name: Check whether each scheduled shutdown timer is enabled
       # systemd_service cannot report state without acting on the unit, so this
       # stays a read-only systemctl query.
       ansible.builtin.command:  # noqa: command-instead-of-module
-        cmd: "systemctl is-enabled {{ verify_shutdown_timer }}"
+        cmd: "systemctl is-enabled {{ verify_shutdown_prefix }}-{{ item.name }}.timer"
+      loop: "{{ verify_shutdown_actions }}"
+      loop_control:
+        label: "{{ item.name }}"
       register: verify_shutdown_timer_enabled
       changed_when: false
       failed_when: false
 
-    - name: Check whether the nightly shutdown timer is active
+    - name: Check whether each scheduled shutdown timer is active
       ansible.builtin.command:  # noqa: command-instead-of-module
-        cmd: "systemctl is-active {{ verify_shutdown_timer }}"
+        cmd: "systemctl is-active {{ verify_shutdown_prefix }}-{{ item.name }}.timer"
+      loop: "{{ verify_shutdown_actions }}"
+      loop_control:
+        label: "{{ item.name }}"
       register: verify_shutdown_timer_active
       changed_when: false
       failed_when: false
 
-    - name: Fail when the nightly shutdown timer is not armed
+    - name: Fail when any scheduled shutdown timer is not armed
       ansible.builtin.assert:
         that:
-          - verify_shutdown_timer_enabled.rc == 0
-          - verify_shutdown_timer_active.rc == 0
+          - verify_shutdown_timer_enabled.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+          - verify_shutdown_timer_active.results | rejectattr('rc', 'equalto', 0) | list | length == 0
         fail_msg: >-
-          {{ verify_shutdown_timer }} is not armed (enabled:
-          {{ verify_shutdown_timer_enabled.stdout | default('unknown') | trim }},
-          active:
-          {{ verify_shutdown_timer_active.stdout | default('unknown') | trim }}).
+          One or more scheduled shutdown timers are not armed.
+          {{ verify_shutdown_timer_enabled.results | zip(verify_shutdown_timer_active.results) | map(attribute='item') | join(', ') }}.
           Run the scheduled_shutdown role or inspect
-          'systemctl status {{ verify_shutdown_timer }}'.
+          'systemctl status <unit>'.
         quiet: true
 
     - name: Check the RustFS service when the role is enabled for this host

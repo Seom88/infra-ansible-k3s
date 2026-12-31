@@ -4,86 +4,116 @@
 - name: Verify Molecule test instance
   hosts: all
   become: true
+  vars:
+    test_actions:
+      - name: poweroff
+        calendar: "*-*-* 23:30:00 America/Bogota"
+        command: "/usr/sbin/shutdown -h now 'Molecule test poweroff.'"
+      - name: custom
+        calendar: "*-*-* 01:15:00 America/Bogota"
+        command: "/bin/echo 'Molecule test action.'"
   tasks:
-    - name: Stat the rendered service unit file
+    - name: Stat the rendered service unit files
       ansible.builtin.stat:
-        path: /etc/systemd/system/scheduled-shutdown.service
-      register: molecule_service_unit
+        path: "/etc/systemd/system/scheduled-shutdown-{{ item.name }}.service"
+      loop: "{{ test_actions }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: molecule_service_units
 
-    - name: Stat the rendered timer unit file
+    - name: Stat the rendered timer unit files
       ansible.builtin.stat:
-        path: /etc/systemd/system/scheduled-shutdown.timer
-      register: molecule_timer_unit
+        path: "/etc/systemd/system/scheduled-shutdown-{{ item.name }}.timer"
+      loop: "{{ test_actions }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: molecule_timer_units
 
-    - name: Assert both unit files exist
+    - name: Assert all unit files exist
       ansible.builtin.assert:
         that:
-          - molecule_service_unit.stat.exists
-          - molecule_timer_unit.stat.exists
-        fail_msg: "scheduled_shutdown did not render both unit files; see converge output."
+          - molecule_service_units.results | rejectattr('stat.exists') | list | length == 0
+          - molecule_timer_units.results | rejectattr('stat.exists') | list | length == 0
+        fail_msg: "scheduled_shutdown did not render all unit files; see converge output."
         quiet: true
 
     - name: Slurp the rendered service unit
       ansible.builtin.slurp:
-        src: /etc/systemd/system/scheduled-shutdown.service
-      register: molecule_service_content
+        src: "/etc/systemd/system/scheduled-shutdown-{{ item.name }}.service"
+      loop: "{{ test_actions }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: molecule_service_contents
 
     - name: Slurp the rendered timer unit
       ansible.builtin.slurp:
-        src: /etc/systemd/system/scheduled-shutdown.timer
-      register: molecule_timer_content
+        src: "/etc/systemd/system/scheduled-shutdown-{{ item.name }}.timer"
+      loop: "{{ test_actions }}"
+      loop_control:
+        label: "{{ item.name }}"
+      register: molecule_timer_contents
 
     - name: Assert unit contents match the converge variables
       ansible.builtin.assert:
         that:
-          - "'OnCalendar=*-*-* 23:30:00 America/Bogota' in molecule_timer_content.content | b64decode"
-          - "'Persistent=false' in molecule_timer_content.content | b64decode"
-          - "'Unit=scheduled-shutdown.service' in molecule_timer_content.content | b64decode"
-          - "'Type=oneshot' in molecule_service_content.content | b64decode"
-          - "'ExecStart=/usr/sbin/shutdown -h now' in molecule_service_content.content | b64decode"
-          - "'Scheduled power-off (Molecule test).' in molecule_service_content.content | b64decode"
+          - "'OnCalendar=*-*-* 23:30:00 America/Bogota' in molecule_timer_contents.results[0].content | b64decode"
+          - "'OnCalendar=*-*-* 01:15:00 America/Bogota' in molecule_timer_contents.results[1].content | b64decode"
+          - "'Persistent=false' in molecule_timer_contents.results[0].content | b64decode"
+          - "'Unit=scheduled-shutdown-poweroff.service' in molecule_timer_contents.results[0].content | b64decode"
+          - "'Unit=scheduled-shutdown-custom.service' in molecule_timer_contents.results[1].content | b64decode"
+          - "'Type=oneshot' in molecule_service_contents.results[0].content | b64decode"
+          - "'/usr/sbin/shutdown -h now' in molecule_service_contents.results[0].content | b64decode"
+          - "'/bin/echo' in molecule_service_contents.results[1].content | b64decode"
         fail_msg: "Rendered units do not match the test variables from converge.yml."
         quiet: true
 
-    - name: Check the timer is enabled
+    - name: Check each timer is enabled
       ansible.builtin.command:
         argv:
           - systemctl
           - is-enabled
-          - scheduled-shutdown.timer
+          - "scheduled-shutdown-{{ item.name }}.timer"
+      loop: "{{ test_actions }}"
+      loop_control:
+        label: "{{ item.name }}"
       changed_when: false
       register: molecule_timer_enabled
 
-    - name: Check the timer is active
+    - name: Check each timer is active
       ansible.builtin.command:
         argv:
           - systemctl
           - is-active
-          - scheduled-shutdown.timer
+          - "scheduled-shutdown-{{ item.name }}.timer"
+      loop: "{{ test_actions }}"
+      loop_control:
+        label: "{{ item.name }}"
       changed_when: false
       register: molecule_timer_active
 
-    - name: Assert the timer is enabled and active
+    - name: Assert all timers are enabled and active
       ansible.builtin.assert:
         that:
-          - molecule_timer_enabled.stdout | trim == "enabled"
-          - molecule_timer_active.stdout | trim == "active"
-        fail_msg: "scheduled-shutdown.timer is not enabled+active after converge."
+          - molecule_timer_enabled.results | map(attribute='stdout') | map('trim') | list == ['enabled', 'enabled']
+          - molecule_timer_active.results | map(attribute='stdout') | map('trim') | list == ['active', 'active']
+        fail_msg: "Not all timers are enabled+active after converge."
         quiet: true
 
-    - name: Check systemd-analyze accepts the test calendar
+    - name: Check systemd-analyze accepts the test calendars
       ansible.builtin.command:
         argv:
           - systemd-analyze
           - calendar
-          - "*-*-* 23:30:00 America/Bogota"
+          - "{{ item.calendar }}"
+      loop: "{{ test_actions }}"
+      loop_control:
+        label: "{{ item.name }}"
       changed_when: false
-      register: molecule_calendar_check
+      register: molecule_calendar_checks
 
-    - name: Assert the calendar check passed
+    - name: Assert the calendar checks passed
       ansible.builtin.assert:
         that:
-          - molecule_calendar_check.rc == 0
-          - "'23:30:00' in molecule_calendar_check.stdout"
-        fail_msg: "systemd-analyze calendar rejected the test expression."
+          - molecule_calendar_checks.results | rejectattr('rc', 'equalto', 0) | list | length == 0
+        fail_msg: "systemd-analyze calendar rejected one of the test expressions."
         quiet: true

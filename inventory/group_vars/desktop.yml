@@ -6,11 +6,12 @@
 # decisions that are still open. The role is enabled by default; the group
 # itself is the opt-in, so desktop_role_enabled needs no override here.
 
-# TODO(open decision, user): the scheduled 22:00 America/Bogota power-off in
-# inventory/group_vars/server.yml also applies to this host (it is in the
-# server group). Keep it (TV off at night), disable it, or move it for the
-# desktop node? Still armed on purpose until the user decides, before the
-# first real run against k3s-01.
+# TODO(open decision, user): the scheduled nightly actions in
+# inventory/group_vars/server.yml (k3s-stop 20:00 + poweroff 00:00
+# America/Bogota) also apply to this host (it is in the server group). Keep
+# them (TV off at night), disable them, or move them for the desktop node?
+# Still armed on purpose until the user decides, before the first real run
+# against k3s-01.
 #
 # TODO(open decision, user): TV resolution / scaling. desktop_scaling_factor
 # stays 0 (automatic) and desktop_fractional_scaling stays false until the

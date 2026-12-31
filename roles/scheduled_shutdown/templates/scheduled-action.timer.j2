@@ -1,0 +1,14 @@
+[Unit]
+Description=Scheduled action timer: {{ item.name }} ({{ item.calendar }})
+
+[Timer]
+OnCalendar={{ item.calendar }}
+# Never fire a missed window after boot: if the node was already off at the
+# scheduled time there is nothing to run, and Persistent=true would fire the
+# action right after a cold start.
+Persistent=false
+AccuracySec=1s
+Unit={{ scheduled_shutdown_unit_prefix }}-{{ item.name }}.service
+
+[Install]
+WantedBy=timers.target

@@ -144,7 +144,7 @@ def test_verify_play_derives_node_name_and_role_defaults():
     assert "cmd: hostname" in text
     assert "verify_kernel_modules_defaults" in text
     assert "kernel_modules_sysctl" in text
-    assert "scheduled_shutdown_timer_name" in text
+    assert "verify_shutdown_actions" in text
 
 
 def test_every_role_has_meta_and_defaults():

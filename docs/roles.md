@@ -464,21 +464,24 @@ Management. Keep it; the two settings are complementary.
 
 ## `scheduled_shutdown`
 
-**Purpose:** stop paying for an idle hypervisor overnight — the power-off half
-of the daily cycle.
+**Purpose:** stop paying for an idle hypervisor overnight — the "stop doing
+things" half of the daily cycle. The role is generic: it schedules an arbitrary
+list of calendar+command actions, so the site can stop k3s at one hour and power
+the machine off at another.
 
 | | |
 | --- | --- |
 | **Runs on** | `server` (`plays/power.yml`), deliberately not `managed_nodes`, so a standby or docker-only node never inherits the schedule |
-| **Switch** | `scheduled_shutdown_enabled` (default **true**); `false` stops, disables **and removes** both units |
-| **Installs** | `/etc/systemd/system/scheduled-shutdown.service` + `.timer` (`0644`) |
-| **Calendar** | `scheduled_shutdown_calendar` — set in `inventory/group_vars/server.yml` (`*-*-* 22:00:00 America/Bogota`); the role default is empty, and the zone suffix is explicit so the host clock zone is irrelevant |
+| **Switch** | `scheduled_shutdown_enabled` (default **true**); `false` stops, disables **and removes** all units |
+| **Actions** | `scheduled_shutdown_actions` — a list of dicts (`name`, `calendar`, `command`); set in `inventory/group_vars/server.yml`; the role default is empty |
+| **Installs** | `/etc/systemd/system/scheduled-shutdown-<name>.service` + `.timer` per action (`0644`) |
+| **Calendar** | each action's `calendar` is a systemd calendar expression; the zone suffix is explicit so the host clock zone is irrelevant |
 | **Validates** | `systemd-analyze calendar` runs **before** any unit is written: a malformed expression or an unknown zone fails the play instead of arming a wrong timer |
-| **Power-off** | `Type=oneshot` → `/usr/sbin/shutdown -h now "<wall message>"`; graceful, so k3s and libvirt get their stop timeout |
-| **`Persistent=false`** | a missed window is never replayed — `Persistent=true` would power the node off right after a cold start |
+| **Commands** | `Type=oneshot` → `/bin/sh -c '<command>'`; the site uses `k3s-killall.sh` at 20:00 and `shutdown -h now` at 00:00 |
+| **`Persistent=false`** | a missed window is never replayed — `Persistent=true` would fire the action right after a cold start |
 
 Power-on is out of band (BIOS RTC wake) and the role never touches it. Nothing
 drains the node first: a single-node cluster has nowhere to drain to, so
 workloads stop with the node and recover on the next boot. A changed calendar
-restarts the timer through a handler, so the new expression is armed right away
+restarts the timers through a handler, so the new expression is armed right away
 instead of waiting for the next reload.

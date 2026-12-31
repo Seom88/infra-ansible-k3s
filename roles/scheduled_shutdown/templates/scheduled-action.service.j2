@@ -1,0 +1,10 @@
+[Unit]
+Description=Scheduled action: {{ item.name }} ({{ item.calendar }})
+Documentation=man:systemd.timer(5)
+
+[Service]
+Type=oneshot
+# No shell wrapper: systemd parses the command line itself (systemd.service(5)
+# "Command Lines"), including single quotes, so a wall message with spaces
+# survives as one argv element. The first token must be an absolute path.
+ExecStart={{ item.command }}

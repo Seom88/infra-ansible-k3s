@@ -1,5 +1,11 @@
 ---
-# Site schedule for the k3s servers: nightly power-off in the operator's zone.
-# The role defaults are intentionally empty; the real schedule lives here.
-scheduled_shutdown_calendar: "*-*-* 22:00:00 America/Bogota"
-scheduled_shutdown_message: "Scheduled power-off: 22:00 America/Bogota."
+# Site schedule for the k3s servers: two-step nightly cycle in the operator's
+# zone. First stop k3s so the workloads go down cleanly, then power the machine
+# off. The role defaults are intentionally empty; the real schedule lives here.
+scheduled_shutdown_actions:
+  - name: k3s-stop
+    calendar: "*-*-* 20:00:00 America/Bogota"
+    command: "/usr/local/bin/k3s-killall.sh"
+  - name: poweroff
+    calendar: "*-*-* 00:00:00 America/Bogota"
+    command: "/usr/sbin/shutdown -h now 'Scheduled power-off: 00:00 America/Bogota.'"

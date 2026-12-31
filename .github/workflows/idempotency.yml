@@ -3,8 +3,9 @@ name: Idempotency check (weekly, warn-only)
 on:
   schedule:
     # Monday 14:00 UTC = Monday 09:00 America/Bogota (UTC-5, no DST). This is
-    # comfortably inside the node's daytime window; the nightly power-off is at
-    # 22:00 America/Bogota, so a UTC cron must not drift into the evening.
+    # comfortably inside the node's daytime window; the nightly k3s-stop is at
+    # 20:00 America/Bogota and the power-off at 00:00, so a UTC cron must not
+    # drift into the evening.
     - cron: "0 14 * * 1"
   workflow_dispatch:
 

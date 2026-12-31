@@ -578,31 +578,41 @@ measure the kernel/initramfs path that `0+7` does not.
 
 ## Nightly power-off
 
-`roles/scheduled_shutdown` owns one systemd timer on the cluster server
-(`plays/power.yml`, `hosts: server`). Power-on is out of band — BIOS RTC wake — so
-nothing in the repo brings the node back.
+`roles/scheduled_shutdown` owns the "stop doing things" half of the daily cycle
+on the cluster server (`plays/power.yml`, `hosts: server`). The role is generic:
+it schedules an arbitrary list of calendar+command actions. Power-on is out of
+band — BIOS RTC wake — so nothing in the repo brings the node back.
+
+The site schedule (in `inventory/group_vars/server.yml`):
+- **20:00 America/Bogota** → `k3s-killall.sh` stops k3s and its containers, leaving the PC on
+- **00:00 America/Bogota** → `shutdown -h now` powers the machine off
 
 ```bash
-# what is armed, and when it fires next
-systemctl list-timers scheduled-shutdown.timer
-systemd-analyze calendar "*-*-* 22:00:00 America/Bogota"
+# what is armed, and when they fire next
+systemctl list-timers 'scheduled-shutdown-*'
+systemd-analyze calendar "*-*-* 20:00:00 America/Bogota"
+systemd-analyze calendar "*-*-* 00:00:00 America/Bogota"
 
 # cancel tonight without touching the repo
-sudo systemctl stop scheduled-shutdown.timer
+sudo systemctl stop scheduled-shutdown-k3s-stop.timer
+sudo systemctl stop scheduled-shutdown-poweroff.timer
 
-# re-arm with the configured calendar
+# re-arm with the configured calendars
 ansible-playbook plays/power.yml
 
-# inspect the units and the wall message
-systemctl cat scheduled-shutdown.timer scheduled-shutdown.service
+# inspect the units
+systemctl cat scheduled-shutdown-k3s-stop.timer scheduled-shutdown-k3s-stop.service
+systemctl cat scheduled-shutdown-poweroff.timer scheduled-shutdown-poweroff.service
 ```
 
 `Persistent=false` on purpose: a window missed while the node was off is not
 replayed at boot. Setting `scheduled_shutdown_enabled: false` stops, disables and
-**removes** both units — a flipped switch must not leave a live timer behind.
+**removes** all units — a flipped switch must not leave a live timer behind.
 
-The stop is graceful (`shutdown -h now`), so k3s gets its stop timeout instead of
-a hard reset; Longhorn volumes reattach and pods restart after the next boot.
+The k3s stop uses `k3s-killall.sh` (the documented way to stop k3s with its
+containers, since `systemctl stop k3s` leaves the pods running). The power-off is
+graceful (`shutdown -h now`), so k3s gets its stop timeout instead of a hard
+reset; Longhorn volumes reattach and pods restart after the next boot.
 
 ## Systemd journal persistence
 

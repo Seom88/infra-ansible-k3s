@@ -1,22 +1,26 @@
 ---
-# Nightly graceful power-off for a node that is powered back on out of band
-# (BIOS RTC wake). This role owns only the shutdown half of the cycle.
+# Nightly action scheduling for a node that is powered back on out of band
+# (BIOS RTC wake). This role owns the "stop doing things" half of the cycle:
+# it can stop a service at one hour and power the machine off at another.
 scheduled_shutdown_enabled: true
 
-# systemd calendar expression. The timezone suffix is explicit on purpose: the
-# host clock keeps whatever zone it was installed with, while the schedule is
-# expressed in the operator's zone (Colombia, UTC-5, no DST).
-# The real schedule is site data and lives in inventory/group_vars/server.yml;
-# the empty default keeps the role inert until that value is provided.
-scheduled_shutdown_calendar: ""
+# List of scheduled actions. Each item is a dict with:
+#   name:     short identifier used to build the unit names (e.g. "poweroff",
+#             "k3s-stop"). Must be unique within the list.
+#   calendar: systemd calendar expression. The timezone suffix is explicit on
+#             purpose: the host clock keeps whatever zone it was installed
+#             with, while the schedule is expressed in the operator's zone
+#             (Colombia, UTC-5, no DST).
+#   command:  shell command run by the oneshot service. Absolute paths are
+#             recommended because Type=oneshot units get a minimal PATH.
+#   message:  optional wall message passed to the command (see command-specific
+#             handling below).
+scheduled_shutdown_actions: []
 
-# Wall message shown to logged-in sessions when the power-off starts.
-# The real message lives in inventory/group_vars/server.yml.
-scheduled_shutdown_message: "Scheduled power-off."
-
+# Unit naming. Each action produces two units:
+#   <unit_prefix>-<action.name>.service  (the oneshot that runs the command)
+#   <unit_prefix>-<action.name>.timer    (the calendar trigger)
+# The prefix is kept as a variable so a future refactor can rename the family
+# without touching every action.
 scheduled_shutdown_unit_dir: /etc/systemd/system
-scheduled_shutdown_service_name: scheduled-shutdown.service
-scheduled_shutdown_timer_name: scheduled-shutdown.timer
-
-# Absolute path on purpose: Type=oneshot units get a minimal PATH.
-scheduled_shutdown_poweroff_binary: /usr/sbin/shutdown
+scheduled_shutdown_unit_prefix: scheduled-shutdown

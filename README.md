@@ -89,7 +89,7 @@ roles/
   cilium/                 # Gateway API CRDs → Cilium chart → accept_local fix
   longhorn_prereqs/       # iscsi/dm_crypt modules, filesystem assert, fail-loud checks
   argocd/                 # Argo CD chart, Lua health checks, CiliumNetworkPolicies
-  scheduled_shutdown/     # nightly power-off timer (22:00 America/Bogota); power-on stays in BIOS
+  scheduled_shutdown/     # nightly actions: k3s-stop 20:00 + poweroff 00:00 America/Bogota; power-on stays in BIOS
 ```
 
 Firewall is per-role on purpose: `base` owns only the common rules (daemon,
@@ -154,8 +154,9 @@ ansible-playbook site.yml --check --diff                 # see what would change
 Idempotency is a feature, not an accident — the second run should report almost nothing
 changed. The playbook reboots nothing by itself; when kernel modules are missing for the
 running kernel, roles **report** `reboot required` and stop short of silently continuing.
-The one scheduled stop is `roles/scheduled_shutdown`: `site.yml` arms a nightly
-22:00 `America/Bogota` power-off, and the node is brought back out of band from BIOS.
+The scheduled stop is `roles/scheduled_shutdown`: `site.yml` arms a nightly
+20:00 `America/Bogota` k3s-stop and a 00:00 `America/Bogota` power-off, and the
+node is brought back out of band from BIOS.
 
 ## Design decisions
 
