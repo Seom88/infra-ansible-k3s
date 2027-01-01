@@ -329,8 +329,18 @@
           - verify_shutdown_timer_active.results | rejectattr('rc', 'equalto', 0) | list | length == 0
         fail_msg: >-
           One or more scheduled shutdown timers are not armed.
-          not enabled: {{ verify_shutdown_timer_enabled.results | rejectattr('rc', 'equalto', 0) | map(attribute='item.name') | list | join(', ') | default('none', true) }};
-          not active: {{ verify_shutdown_timer_active.results | rejectattr('rc', 'equalto', 0) | map(attribute='item.name') | list | join(', ') | default('none', true) }}.
+          not enabled: {{
+            verify_shutdown_timer_enabled.results
+            | rejectattr('rc', 'equalto', 0)
+            | map(attribute='item.name') | list | join(', ')
+            | default('none', true)
+          }};
+          not active: {{
+            verify_shutdown_timer_active.results
+            | rejectattr('rc', 'equalto', 0)
+            | map(attribute='item.name') | list | join(', ')
+            | default('none', true)
+          }}.
           Run the scheduled_shutdown role or inspect
           'systemctl status <unit>'.
         quiet: true
