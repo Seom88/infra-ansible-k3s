@@ -12,7 +12,7 @@
 #     cleanly on a bad token (no restart loop).
 #  2. no _work dir — pre-create it owned by runner so the runner-work named
 #     volume initializes with runner ownership (config.sh/run.sh write as runner).
-FROM ghcr.io/actions/actions-runner:2.339.0
+FROM ghcr.io/actions/actions-runner:2.339.1
 
 # _work: job workspace (named volume, shared with every workflow step).
 # .runner-state: registration material, kept out of the workspace volume.

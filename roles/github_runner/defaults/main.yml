@@ -11,7 +11,7 @@ github_runner_packages:
   - podman-compose
 
 # Stack knobs mirroring containers/gh-runner/.env.example.
-github_runner_ts_image_tag: v1.106.5
+github_runner_ts_image_tag: v1.106.6
 github_runner_hostname: gh-runner
 github_runner_ts_extra_args: --advertise-tags=tag:cicd
 github_runner_url: https://github.com/Seom88/infra-ansible-k3s
