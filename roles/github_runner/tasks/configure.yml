@@ -77,6 +77,54 @@
     mode: "0644"
   notify: Restart gh-runner
 
+- name: Install the runner health watchdog script
+  ansible.builtin.template:
+    src: gh-runner-watchdog.sh.j2
+    dest: "{{ github_runner_dir }}/watchdog.sh"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the runner health watchdog service
+  ansible.builtin.template:
+    src: gh-runner-watchdog.service.j2
+    dest: /etc/systemd/system/gh-runner-watchdog.service
+    owner: root
+    group: root
+    mode: "0644"
+  register: github_runner_watchdog_service_unit
+
+- name: Install the runner health watchdog timer
+  ansible.builtin.template:
+    src: gh-runner-watchdog.timer.j2
+    dest: /etc/systemd/system/gh-runner-watchdog.timer
+    owner: root
+    group: root
+    mode: "0644"
+  register: github_runner_watchdog_timer_unit
+
+- name: Reload systemd when watchdog units changed
+  ansible.builtin.systemd:
+    daemon_reload: true
+  when: >-
+    github_runner_watchdog_service_unit.changed
+    or github_runner_watchdog_timer_unit.changed
+
+- name: Enable and start the runner health watchdog timer
+  ansible.builtin.systemd:
+    name: gh-runner-watchdog.timer
+    enabled: true
+    state: started
+  when: github_runner_watchdog_enabled | bool
+
+- name: Disable and stop the runner health watchdog timer
+  ansible.builtin.systemd:
+    name: gh-runner-watchdog.timer
+    enabled: false
+    state: stopped
+  when: not github_runner_watchdog_enabled | bool
+  failed_when: false
+
 - name: Restart gh-runner if the stack changed
   ansible.builtin.meta: flush_handlers
 

@@ -18,3 +18,11 @@ github_runner_url: https://github.com/Seom88/infra-ansible-k3s
 github_runner_runner_name: gh-runner
 github_runner_runner_labels: self-hosted,homelab
 github_runner_runner_image_tag: local
+
+# Health watchdog: probes DNS/connectivity from inside the runner netns and
+# restarts the stack when the runner is unhealthy (the failure mode where
+# podman/aardvark-dns breaks and the runner stays "up" but offline, which
+# eventually makes GitHub delete its registration).
+github_runner_watchdog_enabled: true
+# systemd OnUnitActiveSec value (runs every hour by default).
+github_runner_watchdog_interval: "1h"

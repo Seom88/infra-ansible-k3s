@@ -1,0 +1,9 @@
+# Managed by Ansible (roles/github_runner/templates/gh-runner-watchdog.service.j2).
+# Probes the runner's connectivity and restarts the stack when unhealthy.
+[Unit]
+Description=GitHub Actions runner health watchdog
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart={{ github_runner_dir }}/watchdog.sh

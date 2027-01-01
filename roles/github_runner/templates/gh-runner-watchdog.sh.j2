@@ -1,0 +1,30 @@
+#!/bin/sh
+# Managed by Ansible (roles/github_runner/templates/gh-runner-watchdog.sh.j2).
+# Health probe for the self-hosted runner. The failure mode: podman/aardvark-dns
+# inside the tailscale-shared netns breaks (container stays "up" but the runner
+# loses DNS/internet and goes offline; after long enough GitHub deletes its
+# registration). When the probe fails and no job is running, restart the stack.
+set -eu
+
+log() { /usr/bin/logger -t gh-runner-watchdog "$*"; }
+
+# Runner container must exist and be running.
+if ! /usr/bin/podman inspect -f '{{ '{{' }}.State.Running{{ '}}' }}' gh-runner_runner_1 2>/dev/null | grep -qx true; then
+  log "runner container not running; restarting gh-runner.service"
+  /usr/bin/systemctl restart gh-runner.service
+  exit 0
+fi
+
+# Probe outbound DNS from inside the runner netns (the exact failure mode).
+if /usr/bin/podman exec gh-runner_runner_1 getent hosts github.com >/dev/null 2>&1; then
+  exit 0
+fi
+
+# Don't kill an active job. Runner.Worker runs only while a job executes.
+if /usr/bin/podman exec gh-runner_runner_1 pgrep -af Runner.Worker >/dev/null 2>&1; then
+  log "runner unhealthy (DNS probe failed) but a job is running; skipping restart"
+  exit 0
+fi
+
+log "runner unhealthy (DNS probe failed, no active job); restarting gh-runner.service"
+/usr/bin/systemctl restart gh-runner.service

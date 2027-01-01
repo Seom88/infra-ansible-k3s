@@ -1,0 +1,13 @@
+# Managed by Ansible (roles/github_runner/templates/gh-runner-watchdog.timer.j2).
+# Runs the runner health watchdog on a fixed interval.
+[Unit]
+Description=Run the GitHub Actions runner health watchdog
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec={{ github_runner_watchdog_interval }}
+Persistent=true
+Unit=gh-runner-watchdog.service
+
+[Install]
+WantedBy=timers.target
